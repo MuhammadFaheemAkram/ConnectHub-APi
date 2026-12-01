@@ -33,12 +33,14 @@ settings.redis_url = "redis://localhost:6379/12"
 # Phase 5: tests NEVER talk to Firebase, whatever .env says (PUSH_PROVIDER=fcm
 # on a developer's machine). Tests that look at pushes use FakePushSender.
 settings.push_provider = "log"
+# Phase 7: one process in the tests: Socket.IO keeps its rooms in memory (no Redis manager).
+settings.socket_redis_enabled = False
 
 import app.core.clock as clock_module  # noqa: E402
 import app.core.queue as queue_module  # noqa: E402
 from app.core.database import create_db_engine, get_db  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
-from app.main import app  # noqa: E402
+from app.main import api, app  # noqa: E402
 from app.models import Base, User, UserSettings  # noqa: E402
 
 if settings.test_database_url is None:
@@ -112,7 +114,7 @@ async def clean_tables():
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, follows, blocks, mutes, posts, post_likes, "
                 "bookmarks, comments, post_mentions, comment_mentions, post_hashtags, timelines, activities, notifications, "
-                "notification_actors, media, rate_limit_counters CASCADE"
+                "notification_actors, media, conversations, conversation_members, messages, rate_limit_counters CASCADE"
             )
         )
 
@@ -130,8 +132,11 @@ class RecordedJobs:
         # so run_all() doesn't loop on "come back in 60 s" jobs under a frozen clock.
         self.deferred: list[tuple[str, tuple, float]] = []
 
-    async def enqueue(self, function: str, *args, job_id: str) -> bool:
-        self.jobs.append((function, args))
+    async def enqueue(self, function: str, *args, job_id: str, defer_seconds: float = 0) -> bool:
+        if defer_seconds:
+            self.deferred.append((function, args, defer_seconds))
+        else:
+            self.jobs.append((function, args))
         return True
 
     def only(self, *names: str) -> list[tuple[str, tuple]]:
@@ -151,7 +156,7 @@ class RecordedJobs:
 
     async def run_all(self, ctx_extra: dict | None = None) -> None:
         """Run every recorded job (and any they enqueue) against the TEST database, oldest first."""
-        from app.jobs import feed_jobs, media_jobs, notification_jobs
+        from app.jobs import chat_jobs, feed_jobs, media_jobs, notification_jobs
 
         ctx = {"sessions": TestSessionLocal, "redis": self}
         if ctx_extra:
@@ -159,7 +164,7 @@ class RecordedJobs:
         while self.jobs:
             function, args = self.jobs.pop(0)
             module = notification_jobs
-            for candidate in (feed_jobs, media_jobs):
+            for candidate in (feed_jobs, media_jobs, chat_jobs):
                 if hasattr(candidate, function):
                     module = candidate
             await getattr(module, function)(ctx, *args)
@@ -288,10 +293,10 @@ def make_client(headers: dict | None = None) -> AsyncClient:
 
 @pytest.fixture
 async def client():
-    app.dependency_overrides[get_db] = override_get_db
+    api.dependency_overrides[get_db] = override_get_db
     async with make_client() as test_client:
         yield test_client
-    app.dependency_overrides.clear()
+    api.dependency_overrides.clear()
 
 
 async def create_user(email: str, handle: str, name: str = "Test User") -> User:
@@ -431,6 +436,76 @@ def query_counter():
     event.listen(test_engine.sync_engine, "before_cursor_execute", counter)
     yield counter
     event.remove(test_engine.sync_engine, "before_cursor_execute", counter)
+
+
+@pytest.fixture
+async def socket_server(monkeypatch):
+    """
+    Phase 7: a REAL server (Uvicorn on a random port, inside this test's event
+    loop) so real Socket.IO clients can connect. It serves the same `app`
+    (Socket.IO + FastAPI) against the TEST database. Yields its base URL.
+    """
+    import uvicorn
+
+    import app.realtime.server as realtime_server
+
+    monkeypatch.setattr(realtime_server, "sessions", TestSessionLocal)
+    api.dependency_overrides[get_db] = override_get_db
+    # lifespan off: the real lifespan would dispose the app's engine at the end.
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="off")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    await task
+    api.dependency_overrides.clear()
+
+
+class ChatClient:
+    """
+    A phone's socket, for tests: connect with a token, call events (with their
+    ack), and wait for events from the server. Every server event lands in a
+    queue by name: `await sara.next("message:new")`.
+    """
+
+    def __init__(self, url: str, token: str):
+        import socketio
+
+        self.url = url
+        self.token = token
+        self.sio = socketio.AsyncClient(reconnection=False)
+        self.queues: dict[str, asyncio.Queue] = {}
+
+        @self.sio.on("*")
+        async def any_event(event, data):
+            self._queue(event).put_nowait(data)
+
+    def _queue(self, event: str) -> asyncio.Queue:
+        if event not in self.queues:
+            self.queues[event] = asyncio.Queue()
+        return self.queues[event]
+
+    async def connect(self):
+        await self.sio.connect(self.url, auth={"token": self.token}, transports=["websocket"], wait_timeout=5)
+        return self
+
+    async def call(self, event: str, data: dict) -> dict:
+        return await self.sio.call(event, data, timeout=5)
+
+    async def next(self, event: str, timeout: float = 3):
+        return await asyncio.wait_for(self._queue(event).get(), timeout)
+
+    async def nothing(self, event: str, wait: float = 0.3) -> bool:
+        """True if no `event` arrives within `wait` seconds."""
+        await asyncio.sleep(wait)
+        return self._queue(event).empty()
+
+    async def close(self):
+        if self.sio.connected:
+            await self.sio.disconnect()
 
 
 @pytest.fixture

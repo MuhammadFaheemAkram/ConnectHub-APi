@@ -13,6 +13,7 @@ Phase 4's jobs: app/jobs/feed_jobs.py (only used with FEED_STRATEGY=hybrid).
 Phase 5's jobs: app/jobs/notification_jobs.py (activities -> notifications ->
 FCM pushes). From Phase 5 on, the worker must run next to the API.
 Phase 6's jobs: app/jobs/media_jobs.py (process uploads, clean up unused ones).
+Phase 7's job: app/jobs/chat_jobs.py (the push for messages a phone didn't confirm).
 """
 
 import logging
@@ -25,6 +26,7 @@ from app.core.logging import setup_logging
 from app.core.queue import redis_settings
 from app.core.push import get_sender
 from app.jobs.feed_jobs import backfill_follow, fanout_post, prune_author, sweep_pending_fanouts, trim_timelines
+from app.jobs.chat_jobs import chat_push_fallback
 from app.jobs.media_jobs import cleanup_media, process_media
 from app.jobs.notification_jobs import (
     process_activity,
@@ -56,7 +58,15 @@ async def shutdown(ctx: dict) -> None:
 class WorkerSettings:
     """What `arq app.jobs.worker.WorkerSettings` reads."""
 
-    functions = [fanout_post, backfill_follow, prune_author, process_activity, push_notifications, process_media]
+    functions = [
+        fanout_post,
+        backfill_follow,
+        prune_author,
+        process_activity,
+        push_notifications,
+        process_media,
+        chat_push_fallback,
+    ]
     cron_jobs = [
         cron(sweep_pending_fanouts, second={0, 10, 20, 30, 40, 50}, run_at_startup=True),
         cron(trim_timelines, hour=3, minute=41, second=0),  # nightly, UTC

@@ -382,3 +382,47 @@ A variant's URL contains the media id; a new image means a new id. So the bytes 
 ### 48. Store keys, build URLs
 
 The database stores `media/<id>/large.jpg`, not `http://localhost:9000/...`. The URL is built per response from `MEDIA_PUBLIC_BASE_URL`, so a CDN or a new domain is a config change, not a data migration.
+
+## Phase 7: Real-Time Chat
+
+### 49. Socket.IO in one picture
+
+```text
+phone --WebSocket /socket.io (auth {token})--> process A  [sockets of A only]
+                                                  |  emit to room "user:<omar>"
+                                                  v
+                                        Redis pub/sub channel
+                                                  |
+phone of Omar <--WebSocket-- process B  <---------+   (B holds Omar's socket)
+worker -----------write-only manager------------->+   (no sockets at all, can still emit)
+```
+
+Socket.IO adds four things on top of a raw WebSocket: **rooms** (emit to a user, not to a connection), **acks** (an event with a reply, like a request), **heartbeats** (ping/pong to notice dead connections), and **reconnection** with backoff in the clients.
+
+### 50. Order: a sequence, not a timestamp
+
+`SELECT ... FROM conversations WHERE id = ? FOR UPDATE`, then `seq = last_seq + 1`. The second of two simultaneous sends waits for the first one's commit, then reads the new `last_seq`. Timestamps can't order messages: phone clocks differ, and two messages can share a millisecond.
+
+### 51. Exactly once = at least once + idempotency
+
+The phone resends until it gets an ack (at least once). `UNIQUE (sender_id, client_message_id)` turns duplicates into "return the saved one" (exactly once). Two resends racing: the loser's INSERT fails inside a SAVEPOINT, which keeps the transaction and its lock.
+
+### 52. Positions instead of flags
+
+| Per-message flags | Positions |
+| --- | --- |
+| `UPDATE messages SET read = true WHERE ...` (many rows) | `UPDATE members SET last_read_seq = greatest(last_read_seq, 57)` (one row) |
+| unread = `COUNT(*) WHERE NOT read` | unread = `last_seq − last_read_seq` |
+| a late receipt can overwrite a newer state | `greatest()` only moves forward |
+
+### 53. Presence with expiring keys
+
+`SADD presence:user:<id> <sid>` + `SET presence:sid:<sid> 1 EX 60`, refreshed every 20 s. Online = at least one sid in the set whose key still exists. If a process crashes, nothing removes its sids, but their keys expire within a minute. When Redis fails, assume **offline**: an extra push is better than a missing one.
+
+### 54. Sent is not delivered
+
+A frame written to a socket can vanish (a tunnel, a lift, a phone that froze the app). Only the phone's `message:delivered` proves delivery. So every message also schedules a push job: right away for offline users, after 5 s for online ones, and the job does nothing if the confirmation arrived.
+
+### 55. The cost of sockets is frames, not connections
+
+Measured: 2,000 open sockets cost ~30 MB and nothing while idle. Sending is the cost: ~85 µs of CPU per frame per socket in Python. One message to 2,000 sockets kept one process busy for ~170 ms. Real chat sends a message to 2–4 devices, so the limit is frames per second per process, and you scale by adding processes behind the Redis manager.

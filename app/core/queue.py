@@ -36,13 +36,13 @@ def redis_settings() -> RedisSettings:
     return RedisSettings.from_dsn(settings.redis_url)
 
 
-async def enqueue(function: str, *args: object, job_id: str) -> bool:
-    """Start a background job. False (and a warning) if Redis can't be reached."""
+async def enqueue(function: str, *args: object, job_id: str, defer_seconds: float = 0) -> bool:
+    """Start a background job (now, or `defer_seconds` later). False (and a warning) if Redis can't be reached."""
     global _queue
     try:
         if _queue is None:
             _queue = await create_pool(redis_settings())
-        await _queue.enqueue_job(function, *args, _job_id=job_id)
+        await _queue.enqueue_job(function, *args, _job_id=job_id, _defer_by=defer_seconds or None)
         return True
     except (RedisError, OSError) as error:
         logger.warning("Could not enqueue %s (%s); the sweeper will pick it up", job_id, type(error).__name__)

@@ -134,6 +134,19 @@ class Settings(BaseSettings):
     # Upload slots per person per hour (each one costs storage and CPU).
     media_uploads_per_hour: int = Field(default=60, ge=1)
 
+    # --- Chat over Socket.IO (Phase 7) -------------------------------------
+    # Redis connects the Socket.IO servers of several API processes (a message
+    # from a phone on process A reaches a phone on process B). Off in tests (one process).
+    socket_redis_enabled: bool = True
+    # Pub/sub channels are shared by ALL Redis databases: a channel name of our own.
+    socket_redis_channel: str = "connecthub-socketio"
+    # Heartbeats: a silently dead connection is noticed within ~interval + timeout.
+    socket_ping_interval: int = Field(default=10, ge=1)
+    socket_ping_timeout: int = Field(default=5, ge=1)
+    # A message sent to an ONLINE person whose phone hasn't confirmed it within
+    # this long is pushed anyway (the socket may have died without anyone knowing).
+    chat_ack_timeout_seconds: int = Field(default=5, ge=1)
+
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"
     log_json: bool = False

@@ -4,6 +4,7 @@ Base.metadata, which Alembic and the tests need.
 """
 
 from app.models.base import Base
+from app.models.chat import Conversation, ConversationKind, ConversationMember, Message
 from app.models.device import Device
 from app.models.enums import Language, Platform
 from app.models.graph import Block, Follow, Mute
@@ -39,6 +40,9 @@ __all__ = [
     "Block",
     "Bookmark",
     "Comment",
+    "Conversation",
+    "ConversationKind",
+    "ConversationMember",
     "CommentMention",
     "Device",
     "FanoutStatus",
@@ -47,6 +51,7 @@ __all__ = [
     "Media",
     "MediaPurpose",
     "MediaStatus",
+    "Message",
     "Mute",
     "Notification",
     "NotificationActor",

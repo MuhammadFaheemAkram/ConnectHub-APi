@@ -10,3 +10,8 @@ pytest-asyncio==1.5.0
 
 # Finds unused imports and undefined names:  python -m pyflakes app tests scripts
 pyflakes==4.1.0
+
+# Phase 7: the Python Socket.IO CLIENT needs aiohttp. Used by the tests (real
+# socket connections), scripts/chat_bot.py and scripts/load_sockets.py.
+aiohttp==3.14.5
+

@@ -42,6 +42,7 @@ from app.core.config import settings
 from app.core.push import PushMessage, PushResult, get_sender
 from app.domain.push_texts import push_text
 from app.models.hashtag_stats import REFRESH_SQL
+from app.realtime.emitter import emit_to_user
 from app.models import (
     Activity,
     ActivityKind,
@@ -99,6 +100,7 @@ async def process_activity(ctx: dict, activity_id: int) -> str:
         if activity is None or activity.processed_at is not None:
             return "nothing to do"
         now = clock.utc_now()
+        told = []  # who got a new or updated notification (for the live badge)
         if activity.kind == ActivityKind.NEW_POST:
             to_push = await _notify_bell_followers(db, activity, now)
         else:
@@ -107,13 +109,35 @@ async def process_activity(ctx: dict, activity_id: int) -> str:
                 notification_id = await _join_group(
                     db, recipient_id, kind, group_key, activity.post_id, comment_id, activity.actor_id, now
                 )
+                told.append(recipient_id)
                 if notification_id is not None:
                     to_push.append(notification_id)
         # Processed in the SAME transaction as the notifications it produced.
         activity.processed_at = now
         await db.commit()
+        counts = await _unread_counts(db, told)
     await enqueue_pushes(ctx, to_push)
+    # Phase 7: the Activity badge updates LIVE on open apps ("notification:new"
+    # over the socket, through Redis: the worker holds no sockets itself).
+    # Not for NEW_POST: a big account's post would mean 40,000 events at once;
+    # those badges refresh when the app opens.
+    for recipient_id in told:
+        await emit_to_user(recipient_id, "notification:new", {"unreadCount": counts.get(recipient_id, 0)})
     return f"{len(to_push)} to push"
+
+
+async def _unread_counts(db, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    if not user_ids:
+        return {}
+    statement = (
+        select(Notification.recipient_id, func.count())
+        .where(Notification.recipient_id.in_(user_ids), Notification.read_at.is_(None))
+        .group_by(Notification.recipient_id)
+    )
+    counts = {}
+    for user_id, count in await db.execute(statement):
+        counts[user_id] = count
+    return counts
 
 
 async def _recipients(db, activity: Activity) -> list[tuple]:
