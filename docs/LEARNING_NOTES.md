@@ -334,3 +334,51 @@ row_number() OVER (PARTITION BY notification_id ORDER BY created_at DESC)
 ```
 
 numbers the rows inside each group without collapsing them (GROUP BY would). Filter `<= 3` outside and you have "the 3 newest actors of every notification" in one query.
+
+---
+
+## Phase 6: Media Uploads
+
+### 42. Direct-to-storage uploads
+
+```text
+phone --(1) "may I upload 94 KB of JPEG?"--> API --> {url, fields}  (a signed POLICY)
+phone --(2) multipart POST fields + file -------------------------> storage (checks the policy)
+phone --(3) "done" --> API --HEAD--> storage (exists? right size?) --> worker
+```
+
+The bytes go phone → storage once. Through the API they would go phone → API → storage, tying up an API worker for the whole upload.
+
+### 43. Presigned PUT vs presigned POST
+
+| | PUT | POST (policy) |
+| --- | --- | --- |
+| What's signed | the URL (method, key, host, expiry) | a policy document (key, Content-Type, size range, expiry) |
+| Limits the size | no | yes: `content-length-range` |
+| Host name in the signature | yes | no |
+| Phone code | a raw body | a multipart form |
+
+### 44. Trust nothing the phone says
+
+| Claim | Checked by |
+| --- | --- |
+| "it's a JPEG" (Content-Type, file name) | the storage policy (type), then Pillow reading the real format from the bytes |
+| "it's 94 KB" | the policy's size range; HEAD on complete |
+| "it's an image" | decoding it |
+| "it's a normal size" | width × height from the header, before decoding (decompression bombs) |
+
+### 45. EXIF
+
+Metadata inside JPEGs: GPS coordinates, camera make/model/serial, capture time, and Orientation ("this photo is sideways"). Apply Orientation to the pixels first (`ImageOps.exif_transpose`), THEN re-encode without EXIF. In the other order, the published image is sideways.
+
+### 46. Re-encoding sanitizes
+
+Decoding to pixels and encoding a new JPEG throws away everything except the picture: metadata, hidden payloads, malformed structures meant to crash decoders on other people's phones.
+
+### 47. Immutable URLs
+
+A variant's URL contains the media id; a new image means a new id. So the bytes behind a URL never change, and it can be cached "forever" (`Cache-Control: public, max-age=31536000, immutable`) by the CDN and the phone, with no invalidation problems.
+
+### 48. Store keys, build URLs
+
+The database stores `media/<id>/large.jpg`, not `http://localhost:9000/...`. The URL is built per response from `MEDIA_PUBLIC_BASE_URL`, so a CDN or a new domain is a config change, not a data migration.

@@ -113,6 +113,27 @@ class Settings(BaseSettings):
     # plan must not hold a database connection for seconds.
     search_timeout_ms: int = Field(default=2000, ge=1)
 
+    # --- Media uploads (Phase 6: S3-compatible storage, RustFS in development) ---
+    # Where THE SERVER talks to the storage (inside Docker Compose: http://storage:9000).
+    s3_endpoint_url: str = "http://localhost:9000"
+    s3_access_key: str = "change-me"
+    s3_secret_key: str = "change-me"
+    s3_bucket: str = "connecthub-media"
+    s3_region: str = "us-east-1"
+    # Where PHONES reach it: upload URLs and image URLs are built with this.
+    # In production: the CDN in front of the bucket (https://media.example.com).
+    # The Android emulator reaches it at localhost too after `adb reverse tcp:9000 tcp:9000`.
+    media_public_base_url: str = "http://localhost:9000"
+    media_max_upload_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
+    # Decompression-bomb guard: a 2 KB PNG can claim 50,000 x 50,000 pixels.
+    media_max_pixels: int = Field(default=40_000_000, ge=1)
+    # How long a presigned upload stays usable.
+    media_upload_minutes: int = Field(default=15, ge=1)
+    # Uploads never attached to a post/avatar are deleted after this long.
+    media_unattached_hours: int = Field(default=24, ge=1)
+    # Upload slots per person per hour (each one costs storage and CPU).
+    media_uploads_per_hour: int = Field(default=60, ge=1)
+
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"
     log_json: bool = False

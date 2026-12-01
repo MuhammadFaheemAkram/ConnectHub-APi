@@ -12,6 +12,7 @@ a ROW in PostgreSQL and not only a message in Redis).
 Phase 4's jobs: app/jobs/feed_jobs.py (only used with FEED_STRATEGY=hybrid).
 Phase 5's jobs: app/jobs/notification_jobs.py (activities -> notifications ->
 FCM pushes). From Phase 5 on, the worker must run next to the API.
+Phase 6's jobs: app/jobs/media_jobs.py (process uploads, clean up unused ones).
 """
 
 import logging
@@ -24,6 +25,7 @@ from app.core.logging import setup_logging
 from app.core.queue import redis_settings
 from app.core.push import get_sender
 from app.jobs.feed_jobs import backfill_follow, fanout_post, prune_author, sweep_pending_fanouts, trim_timelines
+from app.jobs.media_jobs import cleanup_media, process_media
 from app.jobs.notification_jobs import (
     process_activity,
     prune_stale_devices,
@@ -54,7 +56,7 @@ async def shutdown(ctx: dict) -> None:
 class WorkerSettings:
     """What `arq app.jobs.worker.WorkerSettings` reads."""
 
-    functions = [fanout_post, backfill_follow, prune_author, process_activity, push_notifications]
+    functions = [fanout_post, backfill_follow, prune_author, process_activity, push_notifications, process_media]
     cron_jobs = [
         cron(sweep_pending_fanouts, second={0, 10, 20, 30, 40, 50}, run_at_startup=True),
         cron(trim_timelines, hour=3, minute=41, second=0),  # nightly, UTC
@@ -62,6 +64,7 @@ class WorkerSettings:
         cron(sweep_pushes, second={20, 50}),
         cron(prune_stale_devices, hour=4, minute=7, second=0),  # nightly, UTC
         cron(refresh_hashtag_stats, minute={1, 11, 21, 31, 41, 51}, second=30, run_at_startup=True),
+        cron(cleanup_media, minute=17, second=0),  # hourly
     ]
     on_startup = startup
     on_shutdown = shutdown

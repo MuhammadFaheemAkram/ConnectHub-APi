@@ -5,7 +5,8 @@ The `users` table: every account, which is also a PUBLIC PROFILE.
     name        "Maya Chen": shown everywhere, NOT unique (people share names)
     handle      "maya_chen": unique, used in @mentions and profile links
     bio         up to 160 characters
-    avatar_url  an https:// URL for now; Phase 6 replaces it with uploads
+    avatar_url  a PROPERTY (Phase 6): the uploaded avatar's URL (from avatar_key)
+                if there is one, else the external https:// link the person set
 
 THE HANDLE
 ----------
@@ -26,10 +27,11 @@ scripts/reconcile_counters.py checks that they still agree.
 posts_count (Phase 3) works the same way with `posts` (live ones only).
 """
 
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, Computed, DateTime, Index, Integer, String
+from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -70,7 +72,13 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # unique=True creates the index every "@handle" lookup uses.
     handle: Mapped[str] = mapped_column(String(30), unique=True)
     bio: Mapped[str] = mapped_column(String(160), default="", server_default="")
-    avatar_url: Mapped[str | None] = mapped_column(String(500))
+    # The column is still called avatar_url (Phase 1); in Python it's the
+    # EXTERNAL link, and `avatar_url` below is what every response shows.
+    external_avatar_url: Mapped[str | None] = mapped_column("avatar_url", String(500))
+    # Phase 6: storage keys of the uploaded avatar (copied from media.variants at attach time).
+    avatar_key: Mapped[str | None] = mapped_column(String(200))
+    avatar_small_key: Mapped[str | None] = mapped_column(String(200))
+    avatar_media_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("media.id", ondelete="SET NULL", use_alter=True))
 
     # Phase 2: kept in step with `follows` in the same transaction.
     followers_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -98,6 +106,19 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     @property
     def is_active(self) -> bool:
         return self.disabled_at is None
+
+    @property
+    def avatar_url(self) -> str | None:
+        """
+        What responses show (Pydantic reads it like a column): the uploaded
+        avatar if there is one, else the external link. Built at response time
+        from the key, so changing MEDIA_PUBLIC_BASE_URL (a CDN) changes every URL.
+        """
+        if self.avatar_key is not None:
+            from app.core.storage import public_url
+
+            return public_url(self.avatar_key)
+        return self.external_avatar_url
 
     def __repr__(self) -> str:
         return f"<User @{self.handle}>"

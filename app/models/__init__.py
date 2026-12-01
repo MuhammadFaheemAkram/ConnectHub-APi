@@ -7,6 +7,7 @@ from app.models.base import Base
 from app.models.device import Device
 from app.models.enums import Language, Platform
 from app.models.graph import Block, Follow, Mute
+from app.models.media import Media, MediaPurpose, MediaStatus
 from app.models.notification import (
     Activity,
     ActivityKind,
@@ -43,6 +44,9 @@ __all__ = [
     "FanoutStatus",
     "Follow",
     "Language",
+    "Media",
+    "MediaPurpose",
+    "MediaStatus",
     "Mute",
     "Notification",
     "NotificationActor",

@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
 from app.core.cursor import Cursor
+from app.core.storage import public_url
 from app.domain.push_texts import snippet
 from app.models import Comment, Notification, NotificationActor, Post, User
 from app.repositories.graph_repository import not_blocked_either_way
@@ -115,7 +116,15 @@ class NotificationService:
             .label("position")
         )
         ranked = (
-            select(NotificationActor.notification_id, User.id, User.name, User.handle, User.avatar_url, position)
+            select(
+                NotificationActor.notification_id,
+                User.id,
+                User.name,
+                User.handle,
+                User.external_avatar_url,
+                User.avatar_key,
+                position,
+            )
             .join(User, User.id == NotificationActor.actor_id)
             .where(
                 NotificationActor.notification_id.in_(notification_ids),
@@ -125,14 +134,22 @@ class NotificationService:
             .subquery()
         )
         statement = (
-            select(ranked.c.notification_id, ranked.c.id, ranked.c.name, ranked.c.handle, ranked.c.avatar_url)
+            select(
+                ranked.c.notification_id,
+                ranked.c.id,
+                ranked.c.name,
+                ranked.c.handle,
+                ranked.c.external_avatar_url,  # labelled by the Python attribute, not the column name
+                ranked.c.avatar_key,
+            )
             .where(ranked.c.position <= ACTORS_SHOWN)
             .order_by(ranked.c.notification_id, ranked.c.position)
         )
         result: dict[uuid.UUID, list[PostAuthor]] = {}
-        for notification_id, user_id, name, handle, avatar_url in await self.db.execute(statement):
+        for notification_id, user_id, name, handle, external_avatar, avatar_key in await self.db.execute(statement):
+            avatar = public_url(avatar_key) if avatar_key is not None else external_avatar
             result.setdefault(notification_id, []).append(
-                PostAuthor(id=user_id, name=name, handle=handle, avatar_url=avatar_url)
+                PostAuthor(id=user_id, name=name, handle=handle, avatar_url=avatar)
             )
         return result
 
@@ -140,13 +157,15 @@ class NotificationService:
         if not post_ids:
             return {}
         statement = (
-            select(Post.id, Post.content, Post.image_url)
+            select(Post.id, Post.content, Post.image_url, Post.thumb_key)
             .join(User, User.id == Post.author_id)
             .where(Post.id.in_(post_ids), Post.deleted_at.is_(None), User.disabled_at.is_(None))
         )
         posts = {}
-        for post_id, content, image_url in await self.db.execute(statement):
-            posts[post_id] = NotificationPost(id=post_id, snippet=snippet(content), image_url=image_url)
+        for post_id, content, image_url, thumb_key in await self.db.execute(statement):
+            # An uploaded image: its small variant (a notification row shows a thumbnail).
+            image = public_url(thumb_key) if thumb_key is not None else image_url
+            posts[post_id] = NotificationPost(id=post_id, snippet=snippet(content), image_url=image)
         return posts
 
     async def _comments(self, comment_ids: set[uuid.UUID]) -> dict[uuid.UUID, NotificationComment]:

@@ -106,7 +106,15 @@ class Post(UUIDPrimaryKeyMixin, Base):
     author_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     # char_length counts CHARACTERS (Unicode code points), not bytes: "é" is 1, "👍🏽" is 2.
     content: Mapped[str] = mapped_column(String(MAX_POST_LENGTH))
+    # An EXTERNAL https:// image link (Phases 3-5; still accepted). Uploaded
+    # images (Phase 6) use the keys below; the response picks the right one.
     image_url: Mapped[str | None] = mapped_column(String(500))
+    media_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("media.id", ondelete="SET NULL"))
+    image_key: Mapped[str | None] = mapped_column(String(200))
+    thumb_key: Mapped[str | None] = mapped_column(String(200))
+    # Known BEFORE the image loads: the app reserves the right height, no jumping feed.
+    image_width: Mapped[int | None] = mapped_column(Integer)
+    image_height: Mapped[int | None] = mapped_column(Integer)
     client_id: Mapped[uuid.UUID | None]
     like_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     comment_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

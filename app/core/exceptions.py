@@ -25,6 +25,12 @@ The codes:
     New in Phase 2:
     BLOCKED (409)          following someone YOU blocked (unblock first)
     INVALID_CURSOR (422)   a page cursor we didn't make (app/core/cursor.py)
+    New in Phase 5:  SEARCH_TIMEOUT (503)
+    New in Phase 6 (uploads):
+    FILE_TOO_LARGE (413)   the declared size is over the limit
+    UPLOAD_MISSING (409)   "complete" before the file reached the storage
+    MEDIA_NOT_READY (409)  attaching an image the worker hasn't finished (or that FAILED)
+    MEDIA_IN_USE (409)     attaching an image that is already on a post / avatar
 
 WHY SPECIFIC CODES? The phone shouldn't parse English text to know which
 field to mark red. `code` is the contract; `detail` is for people.
@@ -112,6 +118,23 @@ class BlockedError(ConflictError):
     """You blocked this person: unblock before following them (Phase 2)."""
 
     code = "BLOCKED"
+
+
+class FileTooLargeError(AppError):
+    status_code = 413
+    code = "FILE_TOO_LARGE"
+
+
+class UploadMissingError(ConflictError):
+    code = "UPLOAD_MISSING"
+
+
+class MediaNotReadyError(ConflictError):
+    code = "MEDIA_NOT_READY"
+
+
+class MediaInUseError(ConflictError):
+    code = "MEDIA_IN_USE"
 
 
 class RateLimitedError(AppError):

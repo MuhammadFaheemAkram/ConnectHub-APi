@@ -20,9 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db_errors import violated_constraint
 from app.core.exceptions import HandleTakenError, NotFoundError
 from app.domain.handles import normalize_handle
-from app.models import User
+from app.models import MediaPurpose, User
 from app.repositories import Flags, GraphRepository, UserRepository
 from app.schemas import ProfileResponse, ProfileUpdate, UserSummary
+from app.services.media_service import MediaService
 
 HANDLE_TAKEN_MESSAGE = "This handle is already taken."
 USER_NOT_FOUND_MESSAGE = "User not found."
@@ -111,7 +112,21 @@ class ProfileService:
         if "bio" in changes:
             user.bio = changes["bio"] or ""
         if "avatar_url" in changes:
-            user.avatar_url = changes["avatar_url"]
+            # An external link (or null) replaces an uploaded avatar too.
+            await MediaService(self.db, user).release(user.avatar_media_id)
+            user.external_avatar_url = changes["avatar_url"]
+            user.avatar_key = None
+            user.avatar_small_key = None
+            user.avatar_media_id = None
+        if changes.get("avatar_media_id") is not None:
+            # Phase 6: an uploaded avatar. The previous one is released (the
+            # cleanup job deletes it); take() checks owner, purpose and READY.
+            media = await MediaService(self.db, user).take(changes["avatar_media_id"], MediaPurpose.AVATAR)
+            await MediaService(self.db, user).release(user.avatar_media_id)
+            user.avatar_media_id = media.id
+            user.avatar_key = media.variants["avatar"]["key"]
+            user.avatar_small_key = media.variants["small"]["key"]
+            user.external_avatar_url = None
 
         new_handle = changes.get("handle")
         if new_handle is not None and new_handle != user.handle:

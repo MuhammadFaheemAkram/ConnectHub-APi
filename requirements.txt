@@ -2,7 +2,7 @@
 # RUNTIME dependencies (what the server needs). Pinned.
 # The same stack as Momentum (async). New tools arrive with the phase that needs them:
 #   Phase 4  redis, arq (below)  Phase 5  firebase-admin (below)
-#   Phase 6  S3 client, Pillow   Phase 7  python-socketio (chat)
+#   Phase 6  boto3, Pillow (below)  Phase 7  python-socketio (chat)
 #   Phase 8  prometheus-client
 # On your machine install the dev set instead:  pip install -r requirements-dev.txt
 # ---------------------------------------------------------------------------
@@ -41,4 +41,13 @@ arq==0.28.0
 # typed errors (UnregisteredError, ...) and send_each_async (HTTP/2, async).
 # It pulls Firestore/Storage clients we don't use, and pins httpx to 0.28.x.
 firebase-admin==7.8.0
+
+# Phase 6: media uploads.
+#   boto3:  the AWS SDK; speaks the S3 API to any S3-compatible storage (RustFS
+#           in development, AWS S3 / Cloudflare R2 / ... in production). Its calls
+#           are blocking, so they run in a thread (app/core/storage.py).
+#   Pillow: decodes uploaded images (the REAL type, not the file name), fixes
+#           orientation, strips EXIF (GPS!), makes the resized variants.
+boto3==1.44.17
+pillow==13.0.0
 

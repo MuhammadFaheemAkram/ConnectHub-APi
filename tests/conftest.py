@@ -112,7 +112,7 @@ async def clean_tables():
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, follows, blocks, mutes, posts, post_likes, "
                 "bookmarks, comments, post_mentions, comment_mentions, post_hashtags, timelines, activities, notifications, "
-                "notification_actors, rate_limit_counters CASCADE"
+                "notification_actors, media, rate_limit_counters CASCADE"
             )
         )
 
@@ -151,14 +151,17 @@ class RecordedJobs:
 
     async def run_all(self, ctx_extra: dict | None = None) -> None:
         """Run every recorded job (and any they enqueue) against the TEST database, oldest first."""
-        from app.jobs import feed_jobs, notification_jobs
+        from app.jobs import feed_jobs, media_jobs, notification_jobs
 
         ctx = {"sessions": TestSessionLocal, "redis": self}
         if ctx_extra:
             ctx.update(ctx_extra)
         while self.jobs:
             function, args = self.jobs.pop(0)
-            module = feed_jobs if hasattr(feed_jobs, function) else notification_jobs
+            module = notification_jobs
+            for candidate in (feed_jobs, media_jobs):
+                if hasattr(candidate, function):
+                    module = candidate
             await getattr(module, function)(ctx, *args)
 
     async def enqueue_job(self, function: str, *args, _job_id: str | None = None, _defer_by=None):
@@ -208,6 +211,52 @@ class FakePushSender:
         for message in self.sent:
             titles.append(message.title)
         return titles
+
+
+class FakeStorage:
+    """
+    Phase 6: the object storage, as a dict. The tests play the PHONE by
+    putting bytes at the key the upload form names (the real storage's own
+    checks, size and type, were tested live on RustFS: PHASE_6_SUMMARY.md).
+    """
+
+    def __init__(self):
+        self.objects: dict[str, tuple[bytes, str]] = {}
+
+    def upload_form(self, key, content_type, max_bytes, expires_seconds):
+        from app.core.storage import UploadForm
+
+        return UploadForm(url="http://storage.test/connecthub-media", fields={"key": key, "Content-Type": content_type})
+
+    async def head(self, key):
+        from app.core.storage import StoredObject
+
+        if key not in self.objects:
+            return None
+        data, content_type = self.objects[key]
+        return StoredObject(size=len(data), content_type=content_type)
+
+    async def get(self, key):
+        return self.objects[key][0]
+
+    async def put(self, key, data, content_type):
+        self.objects[key] = (data, content_type)
+
+    async def delete(self, keys):
+        for key in keys:
+            self.objects.pop(key, None)
+
+    def public_url(self, key):
+        return f"http://media.test/{key}"
+
+
+@pytest.fixture(autouse=True)
+def fake_storage(monkeypatch) -> FakeStorage:
+    import app.core.storage as storage_module
+
+    storage = FakeStorage()
+    monkeypatch.setattr(storage_module, "_storage", storage)
+    return storage
 
 
 @pytest.fixture

@@ -20,7 +20,7 @@ import uuid
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import ConfigDict, Field, StringConstraints
+from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
 from app.models.post import MAX_COMMENT_LENGTH, MAX_POST_LENGTH
 from app.schemas.common import CamelModel, HttpsUrl, UtcDateTime
@@ -54,7 +54,13 @@ class PostResponse(CamelModel):
     id: uuid.UUID
     author: PostAuthor
     content: str
+    # Phase 6: an uploaded image's "large" variant (or, for older posts, an external link).
     image_url: str | None
+    # The small variant, for grids and notification rows (an external link: the same URL).
+    thumbnail_url: str | None = None
+    # Known for uploaded images: the app sizes the card BEFORE the image loads (no jumping feed).
+    image_width: int | None = None
+    image_height: int | None = None
     created_at: UtcDateTime
     like_count: int
     comment_count: int
@@ -68,12 +74,20 @@ class PostCreate(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
     content: PostText = Field(examples=["Shipping the offline feed today #android"])
-    image_url: HttpsUrl | None = Field(default=None, description="Until Phase 6 (uploads): an https:// image link.")
+    image_url: HttpsUrl | None = Field(default=None, description="An external https:// image link (instead of an upload).")
+    media_id: uuid.UUID | None = Field(default=None, description="Phase 6: an uploaded image (READY, purpose POST).")
     client_id: uuid.UUID | None = Field(
         default=None,
         description="A random UUID the app makes for THIS post. A retry with the same clientId "
         "returns the first post instead of creating a second one.",
     )
+
+
+    @model_validator(mode="after")
+    def one_image_at_most(self):
+        if self.image_url is not None and self.media_id is not None:
+            raise ValueError("Send imageUrl OR mediaId, not both")
+        return self
 
 
 class CommentResponse(CamelModel):

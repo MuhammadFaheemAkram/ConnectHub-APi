@@ -19,7 +19,7 @@ never stored on the user.
 import uuid
 from typing import Annotated
 
-from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
 from app.domain.handles import handle_problem, normalize_handle
 from app.schemas.auth import DisplayName
@@ -96,3 +96,11 @@ class ProfileUpdate(CamelModel):
     handle: Handle | None = Field(default=None, examples=["sara_codes"])
     bio: Bio | None = None
     avatar_url: HttpsUrl | None = None
+    # Phase 6: an uploaded avatar (READY, purpose AVATAR). Replaces any avatar.
+    avatar_media_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def one_avatar_at_most(self):
+        if self.avatar_media_id is not None and self.avatar_url is not None:
+            raise ValueError("Send avatarUrl OR avatarMediaId, not both")
+        return self

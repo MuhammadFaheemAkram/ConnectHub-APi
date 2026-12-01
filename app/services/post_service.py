@@ -36,13 +36,15 @@ from app.core import clock, queue
 from app.core.config import settings
 from app.core.cursor import Cursor
 from app.core.db_errors import violated_constraint
+from app.core.storage import public_url
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.domain.text_entities import find_hashtags, find_mentions, normalize_tag
-from app.models import ActivityKind, Post, User
+from app.models import ActivityKind, MediaPurpose, Post, User
 from app.repositories import ListedUser, PostRepository, PostRow
 from app.repositories.feed_repository import FeedRepository
 from app.schemas import Mention, Page, PostAuthor, PostCreate, PostResponse, UserSummary
 from app.services.activity_log import ActivityLog
+from app.services.media_service import MediaService
 from app.services.profile_service import ProfileService
 
 POST_NOT_FOUND_MESSAGE = "Post not found."
@@ -51,6 +53,13 @@ NEW_COUNT_CAP = 99  # the app shows "99+" above this
 
 def author_of(user: User) -> PostAuthor:
     return PostAuthor(id=user.id, name=user.name, handle=user.handle, avatar_url=user.avatar_url)
+
+
+def image_urls(post: Post) -> tuple[str | None, str | None]:
+    """(image, thumbnail): an uploaded image's variants, or the external link for both."""
+    if post.image_key is not None:
+        return public_url(post.image_key), public_url(post.thumb_key)
+    return post.image_url, post.image_url
 
 
 def mentions_from(pairs: list[tuple[uuid.UUID, str]]) -> list[Mention]:
@@ -84,12 +93,16 @@ class PostService:
         responses = []
         for row in rows:
             is_liked, is_bookmarked = flags.get(row.post.id, (False, False))
+            image_url, thumbnail_url = image_urls(row.post)
             responses.append(
                 PostResponse(
                     id=row.post.id,
                     author=author_of(row.author),
                     content=row.post.content,
-                    image_url=row.post.image_url,
+                    image_url=image_url,
+                    thumbnail_url=thumbnail_url,
+                    image_width=row.post.image_width,
+                    image_height=row.post.image_height,
                     created_at=row.post.created_at,
                     like_count=row.post.like_count,
                     comment_count=row.post.comment_count,
@@ -163,6 +176,16 @@ class PostService:
             return await self._replayed(existing), False
 
         await self.db.refresh(post)  # created_at comes from PostgreSQL (server_default)
+        if data.media_id is not None:
+            # AFTER the post row exists, in the same transaction: if the image
+            # can't be used (not ready, not mine, already used), the whole
+            # post is rolled back with the error.
+            media = await MediaService(self.db, self.viewer).take(data.media_id, MediaPurpose.POST)
+            post.media_id = media.id
+            post.image_key = media.variants["large"]["key"]
+            post.thumb_key = media.variants["thumb"]["key"]
+            post.image_width = media.variants["large"]["width"]
+            post.image_height = media.variants["large"]["height"]
         mentioned = await self.posts.users_by_handles(find_mentions(data.content))
         await self.posts.save_post_entities(post, mentioned, find_hashtags(data.content))
         await self.posts.change_posts_count(self.viewer.id, +1)

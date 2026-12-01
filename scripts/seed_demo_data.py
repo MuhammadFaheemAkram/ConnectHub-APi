@@ -184,7 +184,7 @@ async def seed() -> None:
                 name=person["name"],
                 handle=person["handle"],
                 bio=person["bio"],
-                avatar_url=person["avatar"],
+                external_avatar_url=person["avatar"],
                 hashed_password=hashed,
             )
             await users.add(user)
