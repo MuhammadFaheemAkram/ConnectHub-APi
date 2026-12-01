@@ -1,0 +1,32 @@
+# ---------------------------------------------------------------------------
+# RUNTIME dependencies (what the server needs). Pinned.
+# The same stack as Momentum (async). New tools arrive with the phase that needs them:
+#   Phase 4  redis, arq          Phase 5  firebase-admin (FCM push)
+#   Phase 6  S3 client, Pillow   Phase 7  python-socketio (chat)
+#   Phase 8  prometheus-client
+# On your machine install the dev set instead:  pip install -r requirements-dev.txt
+# ---------------------------------------------------------------------------
+
+# Web framework (+ uvicorn server, httpx, and the `fastapi` CLI).
+fastapi[standard]==0.165.0
+uvicorn==0.54.0
+
+# ORM. The [asyncio] extra installs greenlet (SQLAlchemy's bridge for running
+# its sync internals under `await`; see alembic/env.py).
+SQLAlchemy[asyncio]==2.1.9
+
+# The ASYNC PostgreSQL driver.
+asyncpg==0.32.0
+
+# Database migrations (async template).
+alembic==1.20.1
+
+# Validation / settings.
+pydantic==2.14.4
+pydantic-settings==2.16.3
+
+# Authentication, as in SpendWise, Evently and Momentum:
+#   pwdlib[argon2]: Argon2id password hashing (CPU-heavy: runs OFF the event loop)
+#   PyJWT:          signs and verifies access tokens
+pwdlib[argon2]==0.4.2
+PyJWT==2.15.1

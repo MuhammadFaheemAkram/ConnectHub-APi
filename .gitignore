@@ -1,0 +1,23 @@
+# Virtual environment (recreate with: python3.15 -m venv .venv)
+.venv/
+
+# Secrets / local settings
+.env
+# Phase 5: the Firebase service-account key (a password for sending pushes).
+# Keep it OUTSIDE git; its path goes in .env.
+secrets/
+*firebase-adminsdk*.json
+service-account*.json
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Runtime files (uploads in development, exports, ...)
+var/

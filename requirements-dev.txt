@@ -1,0 +1,12 @@
+# ---------------------------------------------------------------------------
+# Everything for DEVELOPMENT = the runtime packages + testing tools.
+#     pip install -r requirements-dev.txt
+# ---------------------------------------------------------------------------
+-r requirements.txt
+
+pytest==9.2.0
+# Runs `async def` tests and fixtures on an event loop (settings in pytest.ini).
+pytest-asyncio==1.5.0
+
+# Finds unused imports and undefined names:  python -m pyflakes app tests scripts
+pyflakes==4.1.0

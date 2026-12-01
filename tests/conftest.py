@@ -1,0 +1,169 @@
+"""
+Shared test setup (pytest fixtures), carried over from Momentum.
+
+  - a SEPARATE test database (TEST_DATABASE_URL), never your real data
+  - tables created once from the models, emptied after every test
+  - the app's get_db dependency swapped for one using the test database
+  - httpx.AsyncClient sends requests straight into the app on the TEST's
+    event loop, so tests can fire requests AT THE SAME TIME (asyncio.gather)
+  - `frozen_clock`: every test runs at 2026-12-01 12:00:30 UTC unless it
+    moves the clock (frozen_clock.set("...")); the rate limiter reads the
+    same clock, so no test straddles the turn of a minute
+
+Clients:
+  client          anonymous
+  user_client     sara@example.com  (@sara)
+  other_client    omar@example.com  (@omar)
+"""
+
+from datetime import UTC, datetime
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.core.config import settings
+import app.core.clock as clock_module
+from app.core.database import create_db_engine, get_db
+from app.core.security import hash_password
+from app.main import app
+from app.models import Base, User, UserSettings
+
+if settings.test_database_url is None:
+    raise RuntimeError("Set TEST_DATABASE_URL in .env before running the tests.")
+
+test_engine = create_db_engine(settings.test_database_url)
+TestSessionLocal = async_sessionmaker(bind=test_engine, autoflush=False, expire_on_commit=False)
+
+TEST_PASSWORD = "a-long-test-password"
+# Argon2 is slow on purpose (~40 ms). Hash the test password ONCE per run.
+_test_password_hash: str | None = None
+
+API = "/api/v1"
+
+
+async def test_password_hash() -> str:
+    global _test_password_hash
+    if _test_password_hash is None:
+        _test_password_hash = await hash_password(TEST_PASSWORD)
+    return _test_password_hash
+
+
+@pytest.fixture(scope="session", autouse=True)
+async def create_test_tables():
+    """Once per test run: fresh tables built from the models (sync DDL via run_sync)."""
+    async with test_engine.begin() as connection:
+        await connection.run_sync(Base.metadata.drop_all)
+        await connection.run_sync(Base.metadata.create_all)
+    yield
+    async with test_engine.begin() as connection:
+        await connection.run_sync(Base.metadata.drop_all)
+    await test_engine.dispose()
+
+
+class FrozenClock:
+    """Replaces app.core.clock.utc_now with a fixed instant that a test can move."""
+
+    def __init__(self, instant: datetime):
+        self.instant = instant
+
+    def set(self, iso: str) -> None:
+        self.instant = datetime.fromisoformat(iso)
+        assert self.instant.tzinfo is not None, "give the instant an offset or Z"
+
+    def now(self) -> datetime:
+        return self.instant
+
+
+@pytest.fixture(autouse=True)
+def frozen_clock(monkeypatch) -> FrozenClock:
+    """30 seconds into a minute: the rate limiter's window never flips during a test."""
+    frozen = FrozenClock(datetime(2026, 12, 1, 12, 0, 30, tzinfo=UTC))
+    monkeypatch.setattr(clock_module, "utc_now", frozen.now)
+    return frozen
+
+
+@pytest.fixture(autouse=True)
+async def clean_tables():
+    """After EVERY test: remove all rows."""
+    yield
+    async with test_engine.begin() as connection:
+        await connection.execute(
+            text("TRUNCATE users, user_settings, refresh_tokens, devices, rate_limit_counters CASCADE")
+        )
+
+
+async def override_get_db():
+    """Same as app.core.database.get_db, but connected to the TEST database."""
+    async with TestSessionLocal() as session:
+        yield session
+
+
+def make_client(headers: dict | None = None) -> AsyncClient:
+    """
+    Calls the app in memory. raise_app_exceptions=False: when the app crashes,
+    give us the 500 response (as a real client would get).
+    """
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    return AsyncClient(transport=transport, base_url="http://test", headers=headers)
+
+
+@pytest.fixture
+async def client():
+    app.dependency_overrides[get_db] = override_get_db
+    async with make_client() as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+async def create_user(email: str, handle: str, name: str = "Test User") -> User:
+    """Insert a user AND their settings row directly, with TEST_PASSWORD."""
+    async with TestSessionLocal() as session:
+        user = User(email=email, name=name, handle=handle, hashed_password=await test_password_hash())
+        session.add(user)
+        await session.flush()
+        session.add(UserSettings(user_id=user.id))
+        await session.commit()
+        return user
+
+
+async def login(client: AsyncClient, email: str, installation_id: str | None = None) -> dict:
+    """Log in through the API; returns the token response."""
+    headers = {}
+    if installation_id is not None:
+        headers["X-Installation-ID"] = installation_id
+    response = await client.post(
+        f"{API}/auth/login", data={"username": email, "password": TEST_PASSWORD}, headers=headers
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def bearer(tokens: dict) -> dict:
+    return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+@pytest.fixture
+async def user_client(client):
+    """Sara (@sara)."""
+    await create_user("sara@example.com", "sara", name="Sara Ahmed")
+    tokens = await login(client, "sara@example.com")
+    async with make_client(bearer(tokens)) as logged_in:
+        yield logged_in
+
+
+@pytest.fixture
+async def other_client(client):
+    """Omar (@omar), a second account."""
+    await create_user("omar@example.com", "omar", name="Omar Khan")
+    tokens = await login(client, "omar@example.com")
+    async with make_client(bearer(tokens)) as logged_in:
+        yield logged_in
+
+
+@pytest.fixture
+async def db():
+    """A session on the test database, for tests that look at rows directly."""
+    async with TestSessionLocal() as session:
+        yield session

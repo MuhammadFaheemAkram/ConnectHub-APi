@@ -1,0 +1,143 @@
+# ConnectHub API
+
+Backend for the **ConnectHub** social apps:
+- Android: `~/AndroidStudioProjects/ConnectHub`
+- iOS: `~/BitFuse/iOS/ConnectHub`
+
+This is the fifth backend in the learning path:
+- **Movie Explorer:** first FastAPI app.
+- **SpendWise:** sync FastAPI.
+- **Evently:** async FastAPI: the event loop, races on shared rows, idempotency keys, an outbox, SSE.
+- **Momentum:** offline-first two-way sync, calendars, analytics at scale, Redis + arq, Docker.
+- **ConnectHub:** a social network. Many people read each other's data, so this one is about per-viewer data, a follow graph, feeds at scale, hot counters, **real push notifications (Firebase)**, **real-time chat (Socket.IO)** and media uploads.
+
+## Status
+
+| Phase | | |
+| --- | --- | --- |
+| 1 | Foundation, auth, profiles with unique **@handles**, settings, **devices and push tokens** (the session ↔ device link) | ✅ Done, in review ([summary](docs/PHASE_1_SUMMARY.md)) |
+| 2 | The social graph: follow, blocks, mutes, counters, keyset cursors | Planned |
+| 3 | Posts, likes, bookmarks, comments; per-viewer flags without N+1 | Planned |
+| 4 | The following feed at scale: fan-out on read vs write vs hybrid; hot rows | Planned |
+| 5 | Notifications, **FCM push**, search | Planned |
+| 6 | Media uploads (MinIO, presigned URLs, EXIF stripping) | Planned |
+| 7 | Real-time chat with **Socket.IO** (presence, acks, push fallback) | Planned |
+| 8 | Safety and production | Planned |
+| 9–12 | Android 8A/8B, then iOS 8A/8B, on each app's `feature/api-binding` branch | Planned |
+
+The full plan, with the reasons for each decision: [docs/ROADMAP.md](docs/ROADMAP.md).
+Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
+
+## Tech Stack
+
+The same as Momentum: FastAPI (`async def`), SQLAlchemy 2 `AsyncSession` + asyncpg, async Alembic, Pydantic v2 (camelCase JSON), pytest + pytest-asyncio + `httpx.AsyncClient`, Argon2id, JWT + rotating refresh tokens. Python 3.15, PostgreSQL 18 (Postgres.app). Port **8006**.
+
+Later phases add Redis + arq (4), firebase-admin (5), an S3 client + Pillow (6), python-socketio (7) and Prometheus (8).
+
+## Project Structure
+
+```text
+connecthub-api/
+├── app/
+│   ├── main.py                 ← the app: error handlers, middleware, routers
+│   ├── core/
+│   │   ├── config.py           ← settings from .env
+│   │   ├── database.py         ← async engine + sessions (UTC)
+│   │   ├── clock.py            ← THE clock: every "now" comes from here (tests freeze it)
+│   │   ├── security.py         ← Argon2 (off the event loop), JWTs, refresh tokens
+│   │   ├── rate_limit.py       ← per-minute counters in PostgreSQL (login, register)
+│   │   ├── db_errors.py        ← which UNIQUE rule did a write break? (email vs handle)
+│   │   └── exceptions.py, logging.py, middleware.py   ← one error shape, request ids
+│   ├── domain/
+│   │   └── handles.py          ← @handle rules: normalize, validate, generate (pure functions)
+│   ├── models/                 ← users, refresh_tokens (+ installation_id), user_settings, devices, rate_limit_counters
+│   ├── schemas/                ← JSON shapes; MeResponse (with email) vs ProfileResponse (without)
+│   ├── repositories/           ← queries; devices use INSERT ... ON CONFLICT DO UPDATE
+│   ├── services/               ← auth (handle race, session ↔ device), profiles, settings, devices
+│   └── api/
+│       ├── deps.py             ← current user, X-Installation-ID, services
+│       └── routes/             ← auth, me, users, settings, health
+├── alembic/                    ← migrations (async template)
+├── scripts/seed_demo_data.py   ← the people from both apps' fake data
+├── tests/                      ← 73 tests
+└── docs/                       ← ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
+```
+
+## Setup
+
+PostgreSQL (Postgres.app) must be running: `open -a Postgres`.
+
+```bash
+cd ~/BitFuse/Python/connecthub-api
+python3.15 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+```
+
+The database role `connecthub_api_user` owns `connecthub_db` (development) and `connecthub_test_db` (tests); the credentials are in `.env` (never committed). Then:
+
+```bash
+alembic upgrade head
+python -m scripts.seed_demo_data
+fastapi dev app/main.py --port 8006
+```
+
+Swagger: http://127.0.0.1:8006/docs. Log in with `demo@connecthub.app` (or any seeded email: maya, omar, nadia, alex, ada, grace, alan, katherine, linus `@connecthub.app`) and the `DEMO_USER_PASSWORD` from `.env`.
+
+## Common Commands
+
+```bash
+python -m pytest -q                          # all tests (needs Postgres)
+python -m pyflakes app tests scripts alembic # unused imports, undefined names
+alembic revision --autogenerate -m "..."     # a new migration after changing models
+alembic upgrade head                         # apply migrations
+alembic downgrade -1                         # undo the last one
+```
+
+## How a Request Flows
+
+```text
+POST /api/v1/auth/login   (X-Installation-ID: 31c4...)
+  middleware          → request id, timing, one log line
+  route (auth.py)     → reads the form + the installation header
+  AuthService.login   → rate limits (committed first) → find user → verify password (thread)
+                      → end any other session on this installation
+                      → delete that installation's device row if it was SOMEONE ELSE's
+                      → issue tokens (the session remembers the installation)
+  response            → {access_token, refresh_token, ...}
+
+POST /api/v1/auth/logout {refresh_token}
+  AuthService.logout  → revoke the session's family → delete its device row → no more pushes
+```
+
+The Android analogy is the same as before: routes ≈ Retrofit interface, services ≈ UseCases, repositories ≈ DAOs, `deps.py` ≈ Hilt modules.
+
+## Design Decisions (Phase 1)
+
+| Decision | Why |
+| --- | --- |
+| Handles stored **lower-case only**, plain `UNIQUE` | "@Maya_Chen" and "@maya_chen" are one person; normalizing on input makes a case-insensitive index unnecessary |
+| Handle generated at sign-up | Sign-up stays name + email + password, as both apps have it; changeable later |
+| A retry when two sign-ups race for one handle | The UNIQUE index is the real guard; the loser picks again inside a SAVEPOINT instead of failing |
+| `MeResponse` vs `ProfileResponse` | The email can't leak through a public profile: the field doesn't exist there |
+| Devices keyed by **installation id**, not push token | Tokens rotate; the installation is stable, so a new token updates the same row |
+| Sessions remember their installation | Logout (and a reused refresh token) deletes that device, so a logged-out phone never gets pushes |
+| One session per installation | Someone else logging in on the same phone ends the previous person's session and removes their device |
+| Dates as ISO-8601 UTC with `Z` | Each phone formats them in its own time zone |
+| Theme not in `/settings` | It's per device; language and push preferences are per account |
+
+## Reading Order for Phase 1
+
+1. `app/domain/handles.py` and `tests/test_handles.py`: the rules as plain functions.
+2. `app/models/user.py`, `app/models/device.py`: the tables and the four device rules.
+3. `app/services/auth_service.py`: the handle race (SAVEPOINT + retry) and the session ↔ device link.
+4. `app/repositories/device_repository.py`: `INSERT ... ON CONFLICT DO UPDATE ... RETURNING`.
+5. `tests/test_devices.py`: every device rule, one test each.
+6. `tests/test_auth.py::test_parallel_sign_ups_with_the_same_name_all_succeed`: why the first two versions of a race test proved nothing.
+7. `docs/PHASE_1_SUMMARY.md`.
+
+## Exercises
+
+1. Add `GET /users/by-handle/{handle}/available` that answers `{available: true|false, reason}` for the Edit Profile screen. Which rules from `handles.py` does it reuse?
+2. A user changed their handle; old links to `@old_name` now 404. Sketch a `handle_history` table that redirects for 30 days. What happens if someone else claims the old handle?
+3. "Log out my other devices": add `DELETE /me/devices/{installationId}/session` that ends the session on another installation AND removes its device. Which repository methods already do each half?
