@@ -14,6 +14,8 @@ Clients:
   client          anonymous
   user_client     sara@example.com  (@sara)
   other_client    omar@example.com  (@omar)
+  third_client    nadia@example.com (@nadia)
+  query_counter   counts SQL statements (Phase 2: proves lists have no N+1)
 """
 
 from datetime import UTC, datetime
@@ -90,7 +92,7 @@ async def clean_tables():
     yield
     async with test_engine.begin() as connection:
         await connection.execute(
-            text("TRUNCATE users, user_settings, refresh_tokens, devices, rate_limit_counters CASCADE")
+            text("TRUNCATE users, user_settings, refresh_tokens, devices, follows, blocks, mutes, rate_limit_counters CASCADE")
         )
 
 
@@ -160,6 +162,81 @@ async def other_client(client):
     tokens = await login(client, "omar@example.com")
     async with make_client(bearer(tokens)) as logged_in:
         yield logged_in
+
+
+async def logged_in_client(client: AsyncClient, email: str, handle: str, name: str = "Test User") -> tuple[AsyncClient, str]:
+    """Create a person, log them in; returns (their client, their id). Close the client when done."""
+    user = await create_user(email, handle, name=name)
+    tokens = await login(client, email)
+    return make_client(bearer(tokens)), str(user.id)
+
+
+async def create_many_users(count: int, prefix: str = "fan") -> list[tuple[str, dict]]:
+    """
+    `count` users in ONE transaction, each with an access token made directly
+    (no login: 100 logins would mean 100 Argon2 checks and the login rate
+    limit). Returns [(user id, auth headers), ...].
+    """
+    from app.core.security import create_access_token
+
+    password_hash = await test_password_hash()
+    people = []
+    async with TestSessionLocal() as session:
+        for number in range(count):
+            user = User(
+                email=f"{prefix}{number}@example.com",
+                name=f"Fan {number}",
+                handle=f"{prefix}_{number}",
+                hashed_password=password_hash,
+            )
+            session.add(user)
+            people.append(user)
+        await session.flush()
+        for user in people:
+            session.add(UserSettings(user_id=user.id))
+        await session.commit()
+    results = []
+    for user in people:
+        results.append((str(user.id), {"Authorization": f"Bearer {create_access_token(user.id)}"}))
+    return results
+
+
+@pytest.fixture
+async def third_client(client):
+    """Nadia (@nadia), a third account."""
+    await create_user("nadia@example.com", "nadia", name="Nadia Khan")
+    tokens = await login(client, "nadia@example.com")
+    async with make_client(bearer(tokens)) as logged_in:
+        yield logged_in
+
+
+class QueryCounter:
+    """Counts the SQL statements sent to the test database (to catch N+1 queries)."""
+
+    def __init__(self):
+        self.count = 0
+        self.statements: list[str] = []
+
+    def __call__(self, conn, cursor, statement, parameters, context, executemany):
+        self.count = self.count + 1
+        self.statements.append(statement)
+
+
+@pytest.fixture
+def query_counter():
+    """
+    Hooks SQLAlchemy's before_cursor_execute event on the test engine:
+
+        query_counter.count = 0
+        await user_client.get(...)
+        assert query_counter.count == 4
+    """
+    from sqlalchemy import event
+
+    counter = QueryCounter()
+    event.listen(test_engine.sync_engine, "before_cursor_execute", counter)
+    yield counter
+    event.remove(test_engine.sync_engine, "before_cursor_execute", counter)
 
 
 @pytest.fixture

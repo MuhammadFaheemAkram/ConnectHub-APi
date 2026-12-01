@@ -90,3 +90,72 @@ class ProfileResponse(CamelModel):   # for everyone else
 ```
 
 Both fake APIs sent the same `UserDto` (with email) everywhere. With two classes, leaking the email to other users isn't a forgotten `exclude=`, it's impossible.
+
+---
+
+## Phase 2: The Social Graph
+
+### 10. Lost updates
+
+```text
+Request A: SELECT followers_count -> 41        Request B: SELECT followers_count -> 41
+Request A: UPDATE ... SET followers_count = 42  Request B: UPDATE ... SET followers_count = 42
+```
+
+Two follows, one counted. Measured: 100 parallel follows with this pattern (and no lock) ended at **35**. Two fixes, each enough alone:
+- let the database do the arithmetic: `SET followers_count = followers_count + 1` (it uses the latest committed value under the row lock);
+- lock the row first (`SELECT ... FOR NO KEY UPDATE`), so the read and the write can't interleave.
+
+Kotlin analogy: `count = count + 1` from two coroutines vs `AtomicInteger.incrementAndGet()` or a `Mutex`.
+
+### 11. Deadlocks come from lock order
+
+```text
+Sara follows Omar: locks Sara ─────────── wants Omar ┐
+Omar follows Sara: locks Omar ─────────── wants Sara ┘  each waits for the other: deadlock
+```
+
+PostgreSQL detects the cycle after `deadlock_timeout` (1 s) and aborts one transaction (`DeadlockDetectedError`, a 500 for that user). The rule: **every transaction that locks several rows locks them in the same global order**. Here: `SELECT id FROM users WHERE id IN (a, b) ORDER BY id FOR NO KEY UPDATE` before any change.
+
+### 12. Row lock strengths
+
+| Lock | Taken by | Conflicts with |
+| --- | --- | --- |
+| `FOR KEY SHARE` | a foreign-key check (inserting a follow checks both users exist) | `FOR UPDATE` only |
+| `FOR NO KEY UPDATE` | a plain `UPDATE` of non-key columns (our counters) | `FOR NO KEY UPDATE`, `FOR UPDATE` |
+| `FOR UPDATE` | `DELETE`, key changes, explicit `FOR UPDATE` | everything, including `KEY SHARE` |
+
+Locking users with `FOR UPDATE` would make every follow of a popular person also wait on unrelated follows' foreign-key checks. `FOR NO KEY UPDATE` is exactly as strong as needed.
+
+### 13. Check after you lock
+
+A rule check before a lock can be stale by the time the lock is granted: someone else's committed change (a block) may have happened while we waited. Pattern: **lock → check → write → commit**. The early check (before locking) is only for a fast, friendly answer.
+
+### 14. Keyset (cursor) pagination
+
+```sql
+SELECT ... ORDER BY created_at DESC, id DESC
+WHERE (created_at, id) < (:last_created_at, :last_id)
+LIMIT :page_size + 1
+```
+
+- `(created_at, id)` is unique (the id breaks ties), so no row is skipped at a page boundary.
+- `LIMIT n + 1`: if the extra row comes back, there's a next page; its cursor is the n-th row.
+- The index `(followee_id, created_at, follower_id)` returns rows already in order: no sort, and the cost doesn't depend on how deep you are. Measured: 0.06 ms at row 40,000 vs 22.5 ms for `OFFSET 40000`.
+- The cursor is opaque base64: the apps store and send it back, nothing more (like Paging 3's `nextKey`).
+
+### 15. Finding N+1 with a query counter
+
+```python
+event.listen(engine.sync_engine, "before_cursor_execute", counter)
+```
+
+SQLAlchemy calls the listener for every statement. A test loads a 3-row page and a 15-row page and asserts the same number of statements. If the number grows with the page size, something runs a query per row.
+
+### 16. Stored counters need a reconciler
+
+A counter is a cache of `count(*)`. Code paths that bypass the transaction (scripts, manual fixes, bulk deletes, restores) make it drift. A reconciler compares and repairs. Repair safely: lock the row, count, write, commit, per user, so a concurrent change can't land between the count and the write.
+
+### 17. `rollback()` expires everything
+
+`expire_on_commit=False` only affects `commit()`. After `rollback()` every loaded object is expired, and reading an attribute triggers a reload: a hidden query, which async SQLAlchemy refuses (`MissingGreenlet`). Read what you need before rolling back.

@@ -15,8 +15,8 @@ This is the fifth backend in the learning path:
 
 | Phase | | |
 | --- | --- | --- |
-| 1 | Foundation, auth, profiles with unique **@handles**, settings, **devices and push tokens** (the session ↔ device link) | ✅ Done, in review ([summary](docs/PHASE_1_SUMMARY.md)) |
-| 2 | The social graph: follow, blocks, mutes, counters, keyset cursors | Planned |
+| 1 | Foundation, auth, profiles with unique **@handles**, settings, **devices and push tokens** (the session ↔ device link) | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
+| 2 | The social graph: follow (+ 🔔), blocks, mutes, suggestions; **stored counters** (lost updates, **lock ordering** against deadlocks, a reconciler), **keyset cursors**, per-viewer flags without N+1 | ✅ Done, in review ([summary](docs/PHASE_2_SUMMARY.md)) |
 | 3 | Posts, likes, bookmarks, comments; per-viewer flags without N+1 | Planned |
 | 4 | The following feed at scale: fan-out on read vs write vs hybrid; hot rows | Planned |
 | 5 | Notifications, **FCM push**, search | Planned |
@@ -47,19 +47,22 @@ connecthub-api/
 │   │   ├── security.py         ← Argon2 (off the event loop), JWTs, refresh tokens
 │   │   ├── rate_limit.py       ← per-minute counters in PostgreSQL (login, register)
 │   │   ├── db_errors.py        ← which UNIQUE rule did a write break? (email vs handle)
+│   │   ├── cursor.py           ← keyset cursors: opaque (created_at, id) page keys (Phase 2)
 │   │   └── exceptions.py, logging.py, middleware.py   ← one error shape, request ids
 │   ├── domain/
 │   │   └── handles.py          ← @handle rules: normalize, validate, generate (pure functions)
-│   ├── models/                 ← users, refresh_tokens (+ installation_id), user_settings, devices, rate_limit_counters
+│   ├── models/                 ← users (+ counters), refresh_tokens (+ installation_id), user_settings, devices, graph (follows, blocks, mutes), rate_limit_counters
 │   ├── schemas/                ← JSON shapes; MeResponse (with email) vs ProfileResponse (without)
-│   ├── repositories/           ← queries; devices use INSERT ... ON CONFLICT DO UPDATE
-│   ├── services/               ← auth (handle race, session ↔ device), profiles, settings, devices
+│   ├── repositories/           ← queries; devices use INSERT ... ON CONFLICT DO UPDATE; graph_repository.py = locks, counters, pages, flags, suggestions
+│   ├── services/               ← auth (handle race, session ↔ device), profiles (visible_user: the block rule), graph, counter_check, settings, devices
 │   └── api/
 │       ├── deps.py             ← current user, X-Installation-ID, services
-│       └── routes/             ← auth, me, users, settings, health
+│       └── routes/             ← auth, me (+ blocks, mutes, suggestions), users (+ follow, lists, block, mute), settings, health
 ├── alembic/                    ← migrations (async template)
-├── scripts/seed_demo_data.py   ← the people from both apps' fake data
-├── tests/                      ← 73 tests
+├── scripts/
+│   ├── seed_demo_data.py       ← the people from both apps' fake data + a follow graph
+│   └── reconcile_counters.py   ← stored counters vs real rows [--fix] (Phase 2)
+├── tests/                      ← 104 tests
 └── docs/                       ← ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
 ```
 
@@ -88,6 +91,7 @@ Swagger: http://127.0.0.1:8006/docs. Log in with `demo@connecthub.app` (or any s
 
 ```bash
 python -m pytest -q                          # all tests (needs Postgres)
+python -m scripts.reconcile_counters [--fix] # stored counters vs the follows table
 python -m pyflakes app tests scripts alembic # unused imports, undefined names
 alembic revision --autogenerate -m "..."     # a new migration after changing models
 alembic upgrade head                         # apply migrations
@@ -125,6 +129,17 @@ The Android analogy is the same as before: routes ≈ Retrofit interface, servic
 | One session per installation | Someone else logging in on the same phone ends the previous person's session and removes their device |
 | Dates as ISO-8601 UTC with `Z` | Each phone formats them in its own time zone |
 | Theme not in `/settings` | It's per device; language and push preferences are per account |
+
+## Reading Order for Phase 2
+
+1. `app/core/cursor.py`: why keyset pagination, in its docstring.
+2. `app/repositories/graph_repository.py`: the three ideas at the top (lock order, SQL arithmetic, one flags query).
+3. `app/services/graph_service.py`: the five-step write; what a block does.
+4. `tests/test_follows.py`: the 100-follow hot row and the forced deadlock.
+5. `tests/test_blocks.py::test_follow_racing_a_block_never_survives_it`.
+6. `tests/test_follow_lists.py`: paging while the list changes; the N+1 counter.
+7. `app/services/counter_check.py` and `scripts/reconcile_counters.py`.
+8. `docs/PHASE_2_SUMMARY.md`.
 
 ## Reading Order for Phase 1
 

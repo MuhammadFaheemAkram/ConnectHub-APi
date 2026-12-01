@@ -19,17 +19,18 @@ service share the same database session.
 import uuid
 from typing import Annotated
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Query
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.cursor import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, Cursor, decode_optional
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models import User
 from app.repositories import UserRepository
-from app.services import AuthService, DeviceService, ProfileService, SettingsService
+from app.services import AuthService, DeviceService, GraphService, ProfileService, SettingsService
 
 # "An AsyncSession, created by get_db()".
 DbSession = Annotated[AsyncSession, Depends(get_db)]
@@ -82,6 +83,27 @@ async def get_installation_id(
 InstallationId = Annotated[uuid.UUID | None, Depends(get_installation_id)]
 
 
+# ------------------------------------------------------------------ paging
+
+
+class PageParams:
+    """?cursor=...&limit=20 on every list (Phase 2). A bad cursor -> 422 INVALID_CURSOR."""
+
+    def __init__(self, cursor: Cursor | None, limit: int):
+        self.cursor = cursor
+        self.limit = limit
+
+
+async def get_page_params(
+    cursor: Annotated[str | None, Query(description="`nextCursor` from the previous page. Leave out for page 1.")] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+) -> PageParams:
+    return PageParams(decode_optional(cursor), limit)
+
+
+PageQuery = Annotated[PageParams, Depends(get_page_params)]
+
+
 # ------------------------------------------------------------------ services
 
 
@@ -91,6 +113,10 @@ async def get_auth_service(db: DbSession) -> AuthService:
 
 async def get_profile_service(db: DbSession, user: CurrentUser) -> ProfileService:
     return ProfileService(db, user)
+
+
+async def get_graph_service(db: DbSession, user: CurrentUser) -> GraphService:
+    return GraphService(db, user)
 
 
 async def get_settings_service(db: DbSession, user: CurrentUser) -> SettingsService:
@@ -103,5 +129,6 @@ async def get_device_service(db: DbSession, user: CurrentUser) -> DeviceService:
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 ProfileServiceDep = Annotated[ProfileService, Depends(get_profile_service)]
+GraphServiceDep = Annotated[GraphService, Depends(get_graph_service)]
 SettingsServiceDep = Annotated[SettingsService, Depends(get_settings_service)]
 DeviceServiceDep = Annotated[DeviceService, Depends(get_device_service)]

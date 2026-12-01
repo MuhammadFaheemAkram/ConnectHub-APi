@@ -6,14 +6,18 @@ Your own account (under /api/v1):
     GET    /me/devices                    the installations you're logged in on
     PUT    /me/devices/{installationId}   register / update this installation (+ push token)
     DELETE /me/devices/{installationId}   stop pushes to it (logout does this too)
+    GET    /me/blocks                     people you blocked   (?cursor=&limit=)
+    GET    /me/mutes                      people you muted     (?cursor=&limit=)
+    GET    /me/suggestions                "people you may know"
 """
 
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Query, status
 
-from app.api.deps import CurrentUser, DeviceServiceDep, ProfileServiceDep
-from app.schemas import DeviceRegister, DeviceResponse, MeResponse, ProfileUpdate
+from app.api.deps import CurrentUser, DeviceServiceDep, GraphServiceDep, PageQuery, ProfileServiceDep
+from app.schemas import DeviceRegister, DeviceResponse, MeResponse, Page, ProfileUpdate, SuggestedUser, UserSummary
 
 router = APIRouter(prefix="/me", tags=["Me"])
 
@@ -55,3 +59,25 @@ async def register_device(installation_id: uuid.UUID, body: DeviceRegister, serv
 async def remove_device(installation_id: uuid.UUID, service: DeviceServiceDep):
     """Stop pushes to that installation. Always 204 (also for ids that aren't yours)."""
     await service.remove(installation_id)
+
+
+@router.get("/blocks", response_model=Page[UserSummary])
+async def my_blocks(page: PageQuery, service: GraphServiceDep):
+    """Settings → Blocked accounts, most recent first."""
+    return await service.my_blocks(page.cursor, page.limit)
+
+
+@router.get("/mutes", response_model=Page[UserSummary])
+async def my_mutes(page: PageQuery, service: GraphServiceDep):
+    """Settings → Muted accounts, most recent first."""
+    return await service.my_mutes(page.cursor, page.limit)
+
+
+@router.get("/suggestions", response_model=list[SuggestedUser])
+async def suggestions(service: GraphServiceDep, limit: Annotated[int, Query(ge=1, le=50)] = 20):
+    """
+    Friends of friends, the most shared connections first ("Followed by @maya_chen
+    and 2 others"); popular accounts fill the list when you follow few people.
+    """
+    return await service.suggestions(limit)
+

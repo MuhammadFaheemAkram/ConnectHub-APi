@@ -19,7 +19,8 @@ After the backend come the **Android** integration and then the **iOS** integrat
   - **chat over Socket.IO** (WebSockets), with push only for users who aren't connected;
   - the usual notifications of a social network (follows, likes, comments, mentions, new posts from people you follow, messages);
   - **practical, production-style choices everywhere**: where something can be simpler or better for real users, do it (the follow button was the first example).
-- **Phase 1 done**, in review ([summary](PHASE_1_SUMMARY.md)). Changed from this plan: handles are stored lower-case with a plain `UNIQUE` (no `lower()` index needed); counters move to Phase 2 with the graph; `GET /me` instead of `/auth/me`; one session per installation; a sign-up rate limit; passwords of 8+ characters.
+- **Phase 1 done** ([summary](PHASE_1_SUMMARY.md)). Changed from this plan: handles are stored lower-case with a plain `UNIQUE` (no `lower()` index needed); counters move to Phase 2 with the graph; `GET /me` instead of `/auth/me`; one session per installation; a sign-up rate limit; passwords of 8+ characters.
+- **Phase 2 done**, in review ([summary](PHASE_2_SUMMARY.md)). Changed from this plan: no `PATCH /users/{id}/follow` (a `PUT` with `{notifyPosts}` on an existing follow sets the 🔔); follow/unfollow return the updated profile; suggestions carry `mutualCount` and `followedBy`. Measured: lost updates (35 of 100 without protection), a reproduced deadlock fixed by lock order, keyset vs OFFSET on 50,000 rows (0.06 ms vs 22.5 ms).
 
 ---
 

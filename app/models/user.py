@@ -17,13 +17,19 @@ A handle is the person's stable, unique public name. Rules (app/domain/handles.p
   - generated at sign-up from the name, so sign-up stays name + email +
     password (as both apps have it); the user can change it later.
 
-Counters (followers, following, posts) arrive in Phase 2 with the graph.
+STORED COUNTERS (Phase 2)
+followers_count / following_count are copies of "how many rows in `follows`".
+Counting on every profile view (SELECT count(*) ... for a person with 2
+million followers) is too slow, so the follow transaction changes the row
+AND the counters together (app/repositories/graph_repository.py), and
+scripts/reconcile_counters.py checks that they still agree.
+posts_count arrives with posts in Phase 3.
 """
 
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, DateTime, String
+from sqlalchemy import CheckConstraint, DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -40,6 +46,9 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         # script, a future admin tool) can store "Maya Chen!" by mistake.
         # `~` is PostgreSQL's regular-expression match.
         CheckConstraint("handle ~ '^[a-z0-9_]{3,30}$'", name="handle_format"),
+        # A counter below zero means a bug decremented twice: fail loudly.
+        CheckConstraint("followers_count >= 0", name="followers_count_not_negative"),
+        CheckConstraint("following_count >= 0", name="following_count_not_negative"),
     )
 
     # Stored lower-case (the schema normalizes it), so UNIQUE is enough to stop
@@ -50,6 +59,10 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     handle: Mapped[str] = mapped_column(String(30), unique=True)
     bio: Mapped[str] = mapped_column(String(160), default="", server_default="")
     avatar_url: Mapped[str | None] = mapped_column(String(500))
+
+    # Phase 2: kept in step with `follows` in the same transaction.
+    followers_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    following_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     # NEVER the password itself, only its Argon2 hash (app/core/security.py).
     hashed_password: Mapped[str] = mapped_column(String(255))

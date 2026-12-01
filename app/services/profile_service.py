@@ -1,9 +1,15 @@
 """
-ProfileService: your own account (GET /me, PATCH /me/profile) and other
-people's public profiles (GET /users/...).
+ProfileService: your own account (PATCH /me/profile) and other people's
+public profiles (GET /users/...), with the viewer's flags (Phase 2).
 
-Phase 2 adds counters, "do I follow them?" and blocks: a blocked person's
-profile becomes a 404 for the blocker AND the blocked.
+WHO MAY SEE A PROFILE (visible_user)
+  - missing or disabled account          -> 404
+  - the person BLOCKED YOU               -> 404, exactly like a missing account:
+                                            a blocked user mustn't learn they were blocked
+  - YOU blocked the person               -> visible, with isBlocked = true,
+                                            so your app can show "Unblock"
+Every Phase 2+ feature that starts from a person (follow, lists, later posts,
+chat) goes through visible_user(), so the block rule lives in ONE place.
 """
 
 import uuid
@@ -15,11 +21,30 @@ from app.core.db_errors import violated_constraint
 from app.core.exceptions import HandleTakenError, NotFoundError
 from app.domain.handles import normalize_handle
 from app.models import User
-from app.repositories import UserRepository
-from app.schemas import ProfileResponse, ProfileUpdate
+from app.repositories import Flags, GraphRepository, UserRepository
+from app.schemas import ProfileResponse, ProfileUpdate, UserSummary
 
 HANDLE_TAKEN_MESSAGE = "This handle is already taken."
 USER_NOT_FOUND_MESSAGE = "User not found."
+
+
+def build_profile(user: User, viewer_id: uuid.UUID, flags: Flags) -> ProfileResponse:
+    profile = ProfileResponse.model_validate(user)
+    profile.is_me = user.id == viewer_id
+    profile.is_following = flags.is_following
+    profile.follows_you = flags.follows_you
+    profile.is_blocked = flags.is_blocked
+    profile.is_muted = flags.is_muted
+    profile.notify_posts = flags.notify_posts
+    return profile
+
+
+def build_summary(user: User, viewer_id: uuid.UUID, flags: Flags) -> UserSummary:
+    summary = UserSummary.model_validate(user)
+    summary.is_me = user.id == viewer_id
+    summary.is_following = flags.is_following
+    summary.follows_you = flags.follows_you
+    return summary
 
 
 class ProfileService:
@@ -27,25 +52,49 @@ class ProfileService:
         self.db = db
         self.viewer = viewer
         self.users = UserRepository(db)
+        self.graph = GraphRepository(db)
 
     # ------------------------------------------------------- other people
 
-    async def get_profile(self, user_id: uuid.UUID) -> ProfileResponse:
+    async def visible_user(self, user_id: uuid.UUID) -> User:
+        """The person, if the viewer may see them; otherwise 404 (see the module docstring)."""
         user = await self.users.get_by_id(user_id)
-        return self._visible_profile(user)
+        if user is None or not user.is_active:
+            raise NotFoundError(USER_NOT_FOUND_MESSAGE)
+        if user.id != self.viewer.id and await self.graph.has_blocked(user.id, self.viewer.id):
+            raise NotFoundError(USER_NOT_FOUND_MESSAGE)
+        return user
+
+    async def get_profile(self, user_id: uuid.UUID) -> ProfileResponse:
+        user = await self.visible_user(user_id)
+        return await self.profile_of(user)
 
     async def get_profile_by_handle(self, handle: str) -> ProfileResponse:
         """'@Maya_Chen', 'maya_chen' and 'MAYA_CHEN' all find the same person."""
         user = await self.users.get_by_handle(normalize_handle(handle))
-        return self._visible_profile(user)
-
-    def _visible_profile(self, user: User | None) -> ProfileResponse:
-        # A disabled account looks exactly like a missing one: 404, no hint.
-        if user is None or not user.is_active:
+        if user is None:
             raise NotFoundError(USER_NOT_FOUND_MESSAGE)
-        profile = ProfileResponse.model_validate(user)
-        profile.is_me = user.id == self.viewer.id
-        return profile
+        user = await self.visible_user(user.id)
+        return await self.profile_of(user)
+
+    async def profile_of(self, user: User) -> ProfileResponse:
+        """The profile with the viewer's flags (one extra query)."""
+        flags = await self.graph.relationship_flags(self.viewer.id, [user.id])
+        return build_profile(user, self.viewer.id, flags.get(user.id, Flags()))
+
+    async def summaries_of(self, users: list[User]) -> list[UserSummary]:
+        """
+        Rows for a list, with the viewer's flags for ALL of them from ONE
+        query (relationship_flags), whatever the page size: no N+1.
+        """
+        ids = []
+        for user in users:
+            ids.append(user.id)
+        flags = await self.graph.relationship_flags(self.viewer.id, ids)
+        summaries = []
+        for user in users:
+            summaries.append(build_summary(user, self.viewer.id, flags.get(user.id, Flags())))
+        return summaries
 
     # --------------------------------------------------------- my account
 

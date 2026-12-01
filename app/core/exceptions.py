@@ -22,6 +22,9 @@ The codes:
     New in ConnectHub (Phase 1): two kinds of 409 the apps show next to a field
     EMAIL_TAKEN (409)   sign-up with an email that already has an account
     HANDLE_TAKEN (409)  PATCH /me/profile with a @handle someone else has
+    New in Phase 2:
+    BLOCKED (409)          following someone YOU blocked (unblock first)
+    INVALID_CURSOR (422)   a page cursor we didn't make (app/core/cursor.py)
 
 WHY SPECIFIC CODES? The phone shouldn't parse English text to know which
 field to mark red. `code` is the contract; `detail` is for people.
@@ -103,6 +106,12 @@ class HandleTakenError(ConflictError):
     """Another account already uses this @handle."""
 
     code = "HANDLE_TAKEN"
+
+
+class BlockedError(ConflictError):
+    """You blocked this person: unblock before following them (Phase 2)."""
+
+    code = "BLOCKED"
 
 
 class RateLimitedError(AppError):
