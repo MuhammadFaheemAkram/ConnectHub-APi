@@ -54,6 +54,7 @@ class ProfileResponse(CamelModel):
     avatar_url: str | None
     followers_count: int
     following_count: int
+    posts_count: int
     created_at: UtcDateTime
     # True when this profile is YOUR account (the app shows "Edit profile"
     # instead of "Follow"). Computed per viewer, never stored.
@@ -76,6 +77,7 @@ class MeResponse(CamelModel):
     avatar_url: str | None
     followers_count: int
     following_count: int
+    posts_count: int
     created_at: UtcDateTime
 
 

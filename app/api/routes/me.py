@@ -9,6 +9,7 @@ Your own account (under /api/v1):
     GET    /me/blocks                     people you blocked   (?cursor=&limit=)
     GET    /me/mutes                      people you muted     (?cursor=&limit=)
     GET    /me/suggestions                "people you may know"
+    GET    /me/bookmarks                  your saved posts, most recently saved first (Phase 3)
 """
 
 import uuid
@@ -16,8 +17,17 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, status
 
-from app.api.deps import CurrentUser, DeviceServiceDep, GraphServiceDep, PageQuery, ProfileServiceDep
-from app.schemas import DeviceRegister, DeviceResponse, MeResponse, Page, ProfileUpdate, SuggestedUser, UserSummary
+from app.api.deps import CurrentUser, DeviceServiceDep, GraphServiceDep, PageQuery, PostServiceDep, ProfileServiceDep
+from app.schemas import (
+    DeviceRegister,
+    DeviceResponse,
+    MeResponse,
+    Page,
+    PostResponse,
+    ProfileUpdate,
+    SuggestedUser,
+    UserSummary,
+)
 
 router = APIRouter(prefix="/me", tags=["Me"])
 
@@ -80,4 +90,10 @@ async def suggestions(service: GraphServiceDep, limit: Annotated[int, Query(ge=1
     and 2 others"); popular accounts fill the list when you follow few people.
     """
     return await service.suggestions(limit)
+
+
+@router.get("/bookmarks", response_model=Page[PostResponse])
+async def my_bookmarks(page: PageQuery, service: PostServiceDep):
+    """Saved posts, most recently saved first. Deleted posts drop out."""
+    return await service.my_bookmarks(page.cursor, page.limit)
 

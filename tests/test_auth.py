@@ -5,7 +5,7 @@ handle generation and its race.
 
 import asyncio
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.models import RefreshToken, User, UserSettings
@@ -13,26 +13,13 @@ from app.services import auth_service as auth_service_module
 from tests.conftest import (
     API,
     TEST_PASSWORD,
-    TestSessionLocal,
     bearer,
     create_user,
     login,
     make_client,
     test_password_hash,
+    warm_up_pool,
 )
-
-
-async def warm_up_pool(connections: int) -> None:
-    """Open `connections` connections AT THE SAME TIME (pg_sleep makes them overlap); the pool keeps them."""
-
-    async def hold_one():
-        async with TestSessionLocal() as session:
-            await session.execute(text("SELECT pg_sleep(0.05)"))
-
-    tasks = []
-    for _ in range(connections):
-        tasks.append(hold_one())
-    await asyncio.gather(*tasks)
 
 
 async def register(client, name="Maya Chen", email="maya@example.com", password=TEST_PASSWORD):

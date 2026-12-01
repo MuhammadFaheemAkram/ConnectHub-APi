@@ -16,8 +16,8 @@ This is the fifth backend in the learning path:
 | Phase | | |
 | --- | --- | --- |
 | 1 | Foundation, auth, profiles with unique **@handles**, settings, **devices and push tokens** (the session ↔ device link) | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
-| 2 | The social graph: follow (+ 🔔), blocks, mutes, suggestions; **stored counters** (lost updates, **lock ordering** against deadlocks, a reconciler), **keyset cursors**, per-viewer flags without N+1 | ✅ Done, in review ([summary](docs/PHASE_2_SUMMARY.md)) |
-| 3 | Posts, likes, bookmarks, comments; per-viewer flags without N+1 | Planned |
+| 2 | The social graph: follow (+ 🔔), blocks, mutes, suggestions; **stored counters** (lost updates, **lock ordering** against deadlocks, a reconciler), **keyset cursors**, per-viewer flags without N+1 | ✅ Done ([summary](docs/PHASE_2_SUMMARY.md)) |
+| 3 | Posts (soft delete, **client ids** against double posts, @mentions, #hashtags), likes, bookmarks, comments; **everyone + following feeds** in 4 queries per page; blocks and mutes hide content | ✅ Done, in review ([summary](docs/PHASE_3_SUMMARY.md)) |
 | 4 | The following feed at scale: fan-out on read vs write vs hybrid; hot rows | Planned |
 | 5 | Notifications, **FCM push**, search | Planned |
 | 6 | Media uploads (MinIO, presigned URLs, EXIF stripping) | Planned |
@@ -50,19 +50,21 @@ connecthub-api/
 │   │   ├── cursor.py           ← keyset cursors: opaque (created_at, id) page keys (Phase 2)
 │   │   └── exceptions.py, logging.py, middleware.py   ← one error shape, request ids
 │   ├── domain/
-│   │   └── handles.py          ← @handle rules: normalize, validate, generate (pure functions)
-│   ├── models/                 ← users (+ counters), refresh_tokens (+ installation_id), user_settings, devices, graph (follows, blocks, mutes), rate_limit_counters
+│   │   ├── handles.py          ← @handle rules: normalize, validate, generate (pure functions)
+│   │   └── text_entities.py    ← @mentions and #hashtags in text (Phase 3)
+│   ├── models/                 ← users (+ counters), refresh_tokens (+ installation_id), user_settings, devices, graph (follows, blocks, mutes), post (posts, likes, bookmarks, comments, mentions, hashtags), rate_limit_counters
 │   ├── schemas/                ← JSON shapes; MeResponse (with email) vs ProfileResponse (without)
-│   ├── repositories/           ← queries; devices use INSERT ... ON CONFLICT DO UPDATE; graph_repository.py = locks, counters, pages, flags, suggestions
-│   ├── services/               ← auth (handle race, session ↔ device), profiles (visible_user: the block rule), graph, counter_check, settings, devices
+│   ├── repositories/           ← queries; devices use INSERT ... ON CONFLICT DO UPDATE; graph_repository.py = locks, counters, pages, flags, suggestions; post_repository.py = feeds, batched flags and mentions
+│   ├── services/               ← auth (handle race, session ↔ device), profiles (visible_user: the block rule), graph, posts, comments, counter_check, settings, devices
 │   └── api/
 │       ├── deps.py             ← current user, X-Installation-ID, services
-│       └── routes/             ← auth, me (+ blocks, mutes, suggestions), users (+ follow, lists, block, mute), settings, health
+│       └── routes/             ← auth, me (+ blocks, mutes, suggestions, bookmarks), users (+ follow, lists, posts, block, mute), posts (+ likes, bookmarks, comments), feed (+ hashtags), settings, health
 ├── alembic/                    ← migrations (async template)
 ├── scripts/
-│   ├── seed_demo_data.py       ← the people from both apps' fake data + a follow graph
-│   └── reconcile_counters.py   ← stored counters vs real rows [--fix] (Phase 2)
-├── tests/                      ← 104 tests
+│   ├── seed_demo_data.py       ← the people from both apps' fake data + a follow graph + their posts
+│   ├── demo_content.py         ← the seeded posts, comments, likes, bookmarks (Phase 3)
+│   └── reconcile_counters.py   ← stored counters vs real rows [--fix] (followers, following, posts, likes, comments)
+├── tests/                      ← 150 tests
 └── docs/                       ← ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
 ```
 
@@ -129,6 +131,17 @@ The Android analogy is the same as before: routes ≈ Retrofit interface, servic
 | One session per installation | Someone else logging in on the same phone ends the previous person's session and removes their device |
 | Dates as ISO-8601 UTC with `Z` | Each phone formats them in its own time zone |
 | Theme not in `/settings` | It's per device; language and push preferences are per account |
+
+## Reading Order for Phase 3
+
+1. `app/models/post.py`: soft delete, client ids, partial indexes (docstring).
+2. `app/domain/text_entities.py` and `tests/test_text_entities.py`.
+3. `app/repositories/post_repository.py`: who may see a post; the feed query; the batched extras.
+4. `app/services/post_service.py`: `build_responses`, `create`, `_lock_alive`.
+5. `app/services/comment_service.py`: delete rules.
+6. `tests/test_feed.py::test_feed_pages_cost_the_same_number_of_queries`.
+7. `tests/test_likes.py::test_like_racing_a_delete_is_refused` and `tests/test_posts.py::test_parallel_retries_still_make_one_post`.
+8. `docs/PHASE_3_SUMMARY.md`.
 
 ## Reading Order for Phase 2
 

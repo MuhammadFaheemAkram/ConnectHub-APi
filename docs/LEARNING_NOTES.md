@@ -159,3 +159,52 @@ A counter is a cache of `count(*)`. Code paths that bypass the transaction (scri
 ### 17. `rollback()` expires everything
 
 `expire_on_commit=False` only affects `commit()`. After `rollback()` every loaded object is expired, and reading an attribute triggers a reload: a hidden query, which async SQLAlchemy refuses (`MissingGreenlet`). Read what you need before rolling back.
+
+---
+
+## Phase 3: Posts, Likes and Comments
+
+### 18. A page in a constant number of queries
+
+```text
+1. SELECT posts JOIN users            the page, each post WITH its author
+2. SELECT id, EXISTS(like), EXISTS(bookmark) FROM posts WHERE id IN (...)    the viewer's flags
+3. SELECT ... FROM post_mentions JOIN users WHERE post_id IN (...)            the mentions
+```
+
+Anything per item (flags, mentions, later images) is fetched for the whole page with one `IN (...)` query and matched up in Python with a dict. Measured: 4 statements for 5 posts or 25; per-item lookups made it 52.
+
+Kotlin analogy: one Room `@Query("... WHERE postId IN (:ids)")` returning a list you group into a map, instead of calling a DAO inside `posts.map { }`.
+
+### 19. Idempotency keys from the client
+
+```text
+POST /posts {clientId: 7f3c...}   -> 201, post A
+(answer lost, the app retries)
+POST /posts {clientId: 7f3c...}   -> 200, post A again (nothing new)
+```
+
+`UNIQUE (author_id, client_id)` is the guard. The code checks first (fast), then inserts inside a SAVEPOINT; if a parallel copy won the race, the unique violation is caught and that copy is returned.
+
+### 20. Soft delete + partial indexes
+
+`deleted_at` hides a row without removing it. Every query says `deleted_at IS NULL`, and the hot indexes are declared `WHERE deleted_at IS NULL`, so deleted rows aren't in them: no extra cost, and the planner uses them for any query with the same condition.
+
+### 21. Don't roll back what a savepoint already handled
+
+`async with db.begin_nested()` rolls back to the savepoint by itself when the block raises. The outer transaction is fine. A full `db.rollback()` on top would expire EVERY loaded object, including the request's current user, and the next attribute read would need a hidden reload (`MissingGreenlet` in async). Also: before raising an error there's no need to roll back; the session does it when the request ends.
+
+### 22. How long is a string?
+
+| "👍🏽" | count |
+| --- | --- |
+| graphemes (what a person sees; Swift `String.count`) | 1 |
+| Unicode code points (Python `len`, PostgreSQL `char_length`, Swift `unicodeScalars.count`, Kotlin `codePointCount`) | 2 |
+| UTF-16 units (Kotlin/Java `String.length`) | 4 |
+| UTF-8 bytes | 8 |
+
+The API's 280 limit is in code points, enforced by Pydantic and by a `CHECK (char_length(content) ...)`.
+
+### 23. A status code isn't proof
+
+The like/delete race test first asserted only "404". Without the protection the like was saved AND the response was 404 (building the response saw the deleted post). Race tests should check the rows, not just the answer.

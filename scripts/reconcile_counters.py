@@ -1,5 +1,6 @@
 """
-Check (and optionally fix) the stored follower / following counters.
+Check (and optionally fix) the stored counters: followers, following and posts per
+user; likes and comments per post.
 
     python -m scripts.reconcile_counters          report only (exit code 1 if any drift)
     python -m scripts.reconcile_counters --fix    report, then repair
@@ -21,23 +22,17 @@ async def run(fix: bool) -> int:
         drifts = await find_drift(db)
         await db.rollback()  # end the read transaction before repairing
         if not drifts:
-            print("All counters match the follows table.")
+            print("All stored counters match the rows they count.")
             return 0
 
-        print(f"{len(drifts)} user(s) with drifted counters:")
+        print(f"{len(drifts)} drifted counter(s):")
         for drift in drifts:
-            print(
-                f"  @{drift.handle}: followers {drift.stored_followers} -> {drift.actual_followers}, "
-                f"following {drift.stored_following} -> {drift.actual_following}"
-            )
+            print(f"  {drift.label} {drift.field}: stored {drift.stored}, actual {drift.actual}")
         if not fix:
             print("Run with --fix to repair.")
             return 1
 
-        user_ids = []
-        for drift in drifts:
-            user_ids.append(drift.user_id)
-        await repair(db, user_ids)
+        await repair(db, drifts)
         remaining = await find_drift(db)
         print(f"Repaired. Drift left: {len(remaining)}.")
         return 0 if not remaining else 1

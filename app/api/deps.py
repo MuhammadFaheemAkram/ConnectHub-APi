@@ -30,7 +30,15 @@ from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models import User
 from app.repositories import UserRepository
-from app.services import AuthService, DeviceService, GraphService, ProfileService, SettingsService
+from app.services import (
+    AuthService,
+    CommentService,
+    DeviceService,
+    GraphService,
+    PostService,
+    ProfileService,
+    SettingsService,
+)
 
 # "An AsyncSession, created by get_db()".
 DbSession = Annotated[AsyncSession, Depends(get_db)]
@@ -119,6 +127,14 @@ async def get_graph_service(db: DbSession, user: CurrentUser) -> GraphService:
     return GraphService(db, user)
 
 
+async def get_post_service(db: DbSession, user: CurrentUser) -> PostService:
+    return PostService(db, user)
+
+
+async def get_comment_service(db: DbSession, user: CurrentUser) -> CommentService:
+    return CommentService(db, user)
+
+
 async def get_settings_service(db: DbSession, user: CurrentUser) -> SettingsService:
     return SettingsService(db, user)
 
@@ -130,5 +146,7 @@ async def get_device_service(db: DbSession, user: CurrentUser) -> DeviceService:
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 ProfileServiceDep = Annotated[ProfileService, Depends(get_profile_service)]
 GraphServiceDep = Annotated[GraphService, Depends(get_graph_service)]
+PostServiceDep = Annotated[PostService, Depends(get_post_service)]
+CommentServiceDep = Annotated[CommentService, Depends(get_comment_service)]
 SettingsServiceDep = Annotated[SettingsService, Depends(get_settings_service)]
 DeviceServiceDep = Annotated[DeviceService, Depends(get_device_service)]

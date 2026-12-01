@@ -8,6 +8,7 @@ website, so profiles aren't readable anonymously.
     DELETE /users/{userId}/follow         unfollow (idempotent)
     GET    /users/{userId}/followers      who follows them   (?cursor=&limit=)
     GET    /users/{userId}/following      whom they follow   (?cursor=&limit=)
+    GET    /users/{userId}/posts          their posts, newest first (Phase 3)
     PUT    /users/{userId}/block          block (removes follows both ways)
     DELETE /users/{userId}/block          unblock
     PUT    /users/{userId}/mute           mute (silent)
@@ -27,8 +28,8 @@ import uuid
 
 from fastapi import APIRouter, Body, status
 
-from app.api.deps import GraphServiceDep, PageQuery, ProfileServiceDep
-from app.schemas import FollowRequest, Page, ProfileResponse, UserSummary
+from app.api.deps import GraphServiceDep, PageQuery, PostServiceDep, ProfileServiceDep
+from app.schemas import FollowRequest, Page, PostResponse, ProfileResponse, UserSummary
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -77,6 +78,12 @@ async def followers(user_id: uuid.UUID, page: PageQuery, service: GraphServiceDe
 async def following(user_id: uuid.UUID, page: PageQuery, service: GraphServiceDep):
     """Newest first. People you've blocked (or who blocked you) are left out."""
     return await service.following(user_id, page.cursor, page.limit)
+
+
+@router.get("/{user_id}/posts", response_model=Page[PostResponse])
+async def user_posts(user_id: uuid.UUID, page: PageQuery, service: PostServiceDep):
+    """Their posts (the profile's Posts tab). Muting doesn't hide them here: you came to their profile."""
+    return await service.posts_by(user_id, page.cursor, page.limit)
 
 
 @router.put("/{user_id}/block", status_code=status.HTTP_204_NO_CONTENT)

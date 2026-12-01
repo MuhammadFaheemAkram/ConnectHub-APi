@@ -20,7 +20,8 @@ After the backend come the **Android** integration and then the **iOS** integrat
   - the usual notifications of a social network (follows, likes, comments, mentions, new posts from people you follow, messages);
   - **practical, production-style choices everywhere**: where something can be simpler or better for real users, do it (the follow button was the first example).
 - **Phase 1 done** ([summary](PHASE_1_SUMMARY.md)). Changed from this plan: handles are stored lower-case with a plain `UNIQUE` (no `lower()` index needed); counters move to Phase 2 with the graph; `GET /me` instead of `/auth/me`; one session per installation; a sign-up rate limit; passwords of 8+ characters.
-- **Phase 2 done**, in review ([summary](PHASE_2_SUMMARY.md)). Changed from this plan: no `PATCH /users/{id}/follow` (a `PUT` with `{notifyPosts}` on an existing follow sets the 🔔); follow/unfollow return the updated profile; suggestions carry `mutualCount` and `followedBy`. Measured: lost updates (35 of 100 without protection), a reproduced deadlock fixed by lock order, keyset vs OFFSET on 50,000 rows (0.06 ms vs 22.5 ms).
+- **Phase 2 done** ([summary](PHASE_2_SUMMARY.md)). Changed from this plan: no `PATCH /users/{id}/follow` (a `PUT` with `{notifyPosts}` on an existing follow sets the 🔔); follow/unfollow return the updated profile; suggestions carry `mutualCount` and `followedBy`. Measured: lost updates (35 of 100 without protection), a reproduced deadlock fixed by lock order, keyset vs OFFSET on 50,000 rows (0.06 ms vs 22.5 ms).
+- **Phase 3 done**, in review ([summary](PHASE_3_SUMMARY.md)). Additions to this plan: a `clientId` on posts and comments (no double posts on retries), the following feed built at read time already (Phase 4 measures it), `GET /hashtags/{tag}/posts`, `canDelete` on comments. Hashtags aren't returned in the post response (the apps style `#tags` from the text); mentions are, resolved to user ids.
 
 ---
 

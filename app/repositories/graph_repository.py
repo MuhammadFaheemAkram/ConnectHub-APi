@@ -159,6 +159,18 @@ class GraphRepository:
         statement = select(exists().where(Block.blocker_id == blocker_id, Block.blocked_id == blocked_id))
         return bool(await self.db.scalar(statement))
 
+    async def blocked_either_way(self, first_id: uuid.UUID, second_id: uuid.UUID) -> bool:
+        """Has either of the two blocked the other? (One query.)"""
+        statement = select(
+            exists().where(
+                or_(
+                    and_(Block.blocker_id == first_id, Block.blocked_id == second_id),
+                    and_(Block.blocker_id == second_id, Block.blocked_id == first_id),
+                )
+            )
+        )
+        return bool(await self.db.scalar(statement))
+
     async def insert_block(self, blocker_id: uuid.UUID, blocked_id: uuid.UUID) -> bool:
         statement = (
             insert(Block)

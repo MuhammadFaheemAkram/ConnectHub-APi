@@ -92,15 +92,13 @@ async def test_drift_is_found_and_repaired(user_client, other_client):
         await session.commit()
 
         drifts = await find_drift(session)
-        by_handle = {}
+        found = set()
         for drift in drifts:
-            by_handle[drift.handle] = drift
-        assert set(by_handle) == {"omar", "sara"}
-        assert (by_handle["omar"].stored_followers, by_handle["omar"].actual_followers) == (7, 0)
-        assert (by_handle["sara"].stored_following, by_handle["sara"].actual_following) == (1, 0)
+            found.add((drift.label, drift.field, drift.stored, drift.actual))
+        assert found == {("@omar", "followers_count", 7, 0), ("@sara", "following_count", 1, 0)}
 
         await session.rollback()
-        await repair(session, [drift.user_id for drift in drifts])
+        await repair(session, drifts)
         assert await find_drift(session) == []
 
     profile = (await user_client.get(f"{API}/users/{omar}")).json()

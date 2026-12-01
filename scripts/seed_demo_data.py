@@ -12,6 +12,8 @@ phones can log in as two different people (chat in Phase 7 needs that).
 
 Phase 2 adds a small follow graph between them, so the apps have followers,
 "Follows you" badges and suggestions to show from the first login.
+Phase 3 adds both apps' posts and comments, plus likes and bookmarks
+(scripts/demo_content.py).
 
 Idempotent: an email or follow that already exists is skipped, so running it
 twice changes nothing. Later phases extend it (posts in Phase 3...).
@@ -21,6 +23,8 @@ The fake apps' emails used @connecthub.dev on Android; everything here uses
 """
 
 import asyncio
+import uuid
+from datetime import timedelta
 
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
@@ -28,8 +32,11 @@ from app.core.security import hash_password
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from app.models import Follow, User, UserSettings
-from app.repositories import UserRepository
+from app.core import clock
+from app.domain.text_entities import find_hashtags, find_mentions
+from app.models import Comment, Follow, Post, User, UserSettings
+from app.repositories import PostRepository, UserRepository
+from scripts import demo_content
 from app.services.counter_check import find_drift, repair
 
 # The handles are chosen here (not generated) so links like @maya_chen are
@@ -66,9 +73,8 @@ DEMO_FOLLOWS = {
 
 async def seed_follows(db) -> int:
     """
-    Insert the follow rows directly (ON CONFLICT DO NOTHING), then let the
-    counter REPAIR (app/services/counter_check.py) set the counts: the same
-    tool that fixes drift in production keeps the seed honest.
+    Insert the follow rows directly (ON CONFLICT DO NOTHING); the counts are
+    set at the end of seed() by the counter repair.
     """
     ids_by_handle = {}
     for user in await db.scalars(select(User)):
@@ -85,14 +91,79 @@ async def seed_follows(db) -> int:
             if await db.scalar(statement) is not None:
                 created = created + 1
     await db.commit()
-
-    drifts = await find_drift(db)
-    await db.rollback()
-    user_ids = []
-    for drift in drifts:
-        user_ids.append(drift.user_id)
-    await repair(db, user_ids)
     return created
+
+
+SEED_NAMESPACE = uuid.UUID("6f1c7a52-2b0e-4b8e-9a51-6f6a1c0c5e11")
+
+
+def seed_client_id(key: str) -> uuid.UUID:
+    """A FIXED clientId per seeded item (uuid5 = a hash of the key): re-running the seed finds it."""
+    return uuid.uuid5(SEED_NAMESPACE, key)
+
+
+async def seed_posts(db) -> tuple[int, int]:
+    """
+    Posts with their mentions and hashtags (the same parsing as the API),
+    then comments, likes and bookmarks. Rows go in directly with chosen
+    times; the counters are set by the reconcile repair at the end of seed().
+    """
+    ids_by_handle = {}
+    for user in await db.scalars(select(User)):
+        ids_by_handle[user.handle] = user.id
+    posts = PostRepository(db)
+    now = clock.utc_now()
+
+    post_ids = {}
+    created_posts = 0
+    for item in demo_content.POSTS:
+        author_id = ids_by_handle[item["author"]]
+        client_id = seed_client_id(item["key"])
+        existing = await posts.find_by_client_id(author_id, client_id)
+        if existing is not None:
+            post_ids[item["key"]] = existing.id
+            continue
+        post = Post(
+            author_id=author_id,
+            content=item["content"],
+            image_url=item["image"],
+            client_id=client_id,
+            created_at=now - timedelta(hours=item["hours_ago"]),
+        )
+        db.add(post)
+        await db.flush()
+        mentioned = await posts.users_by_handles(find_mentions(post.content))
+        await posts.save_post_entities(post, mentioned, find_hashtags(post.content))
+        post_ids[item["key"]] = post.id
+        created_posts = created_posts + 1
+
+    created_comments = 0
+    for post_key, handle, minutes_after, text_value in demo_content.COMMENTS:
+        author_id = ids_by_handle[handle]
+        client_id = seed_client_id(f"{post_key}/{handle}/{minutes_after}")
+        if await posts.find_comment_by_client_id(author_id, client_id) is not None:
+            continue
+        post = await db.get(Post, post_ids[post_key])
+        comment = Comment(
+            post_id=post.id,
+            author_id=author_id,
+            text=text_value,
+            client_id=client_id,
+            created_at=post.created_at + timedelta(minutes=minutes_after),
+        )
+        db.add(comment)
+        await db.flush()
+        await posts.save_comment_mentions(comment, await posts.users_by_handles(find_mentions(text_value)))
+        created_comments = created_comments + 1
+
+    for handle, keys in demo_content.LIKES.items():
+        for key in keys:
+            await posts.insert_like(post_ids[key], ids_by_handle[handle])
+    for handle, keys in demo_content.BOOKMARKS.items():
+        for key in keys:
+            await posts.insert_bookmark(post_ids[key], ids_by_handle[handle])
+    await db.commit()
+    return created_posts, created_comments
 
 
 async def seed() -> None:
@@ -123,9 +194,15 @@ async def seed() -> None:
 
     async with SessionLocal() as db:
         follows_created = await seed_follows(db)
+        posts_created, comments_created = await seed_posts(db)
+        # Every counter (followers, posts, likes, comments) set by the reconcile
+        # repair: the same tool that fixes drift in production keeps the seed honest.
+        drifts = await find_drift(db)
+        await db.rollback()
+        await repair(db, drifts)
 
     print(f"Seeded {created} new account(s); {len(DEMO_PEOPLE) - created} already existed.")
-    print(f"Seeded {follows_created} new follow(s).")
+    print(f"Seeded {follows_created} new follow(s), {posts_created} post(s), {comments_created} comment(s).")
     print("Log in as demo@connecthub.app (or any seeded email) with DEMO_USER_PASSWORD from .env.")
 
 

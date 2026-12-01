@@ -23,7 +23,7 @@ Counting on every profile view (SELECT count(*) ... for a person with 2
 million followers) is too slow, so the follow transaction changes the row
 AND the counters together (app/repositories/graph_repository.py), and
 scripts/reconcile_counters.py checks that they still agree.
-posts_count arrives with posts in Phase 3.
+posts_count (Phase 3) works the same way with `posts` (live ones only).
 """
 
 from datetime import datetime
@@ -49,6 +49,7 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         # A counter below zero means a bug decremented twice: fail loudly.
         CheckConstraint("followers_count >= 0", name="followers_count_not_negative"),
         CheckConstraint("following_count >= 0", name="following_count_not_negative"),
+        CheckConstraint("posts_count >= 0", name="posts_count_not_negative"),
     )
 
     # Stored lower-case (the schema normalizes it), so UNIQUE is enough to stop
@@ -63,6 +64,8 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Phase 2: kept in step with `follows` in the same transaction.
     followers_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     following_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Phase 3: live (not deleted) posts.
+    posts_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     # NEVER the password itself, only its Argon2 hash (app/core/security.py).
     hashed_password: Mapped[str] = mapped_column(String(255))

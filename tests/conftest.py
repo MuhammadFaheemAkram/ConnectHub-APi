@@ -18,6 +18,7 @@ Clients:
   query_counter   counts SQL statements (Phase 2: proves lists have no N+1)
 """
 
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
@@ -92,7 +93,10 @@ async def clean_tables():
     yield
     async with test_engine.begin() as connection:
         await connection.execute(
-            text("TRUNCATE users, user_settings, refresh_tokens, devices, follows, blocks, mutes, rate_limit_counters CASCADE")
+            text(
+                "TRUNCATE users, user_settings, refresh_tokens, devices, follows, blocks, mutes, posts, post_likes, "
+                "bookmarks, comments, post_mentions, comment_mentions, post_hashtags, rate_limit_counters CASCADE"
+            )
         )
 
 
@@ -208,6 +212,25 @@ async def third_client(client):
     tokens = await login(client, "nadia@example.com")
     async with make_client(bearer(tokens)) as logged_in:
         yield logged_in
+
+
+async def warm_up_pool(connections: int) -> None:
+    """
+    Open `connections` connections AT THE SAME TIME (pg_sleep makes them
+    overlap); the pool keeps them. Race tests need this: on a cold pool each
+    request first spends ~30 ms opening a connection, which spreads
+    "simultaneous" requests apart so they never actually collide (Phase 1
+    and Phase 3 both had a race test that proved nothing because of it).
+    """
+
+    async def hold_one():
+        async with TestSessionLocal() as session:
+            await session.execute(text("SELECT pg_sleep(0.05)"))
+
+    tasks = []
+    for _ in range(connections):
+        tasks.append(hold_one())
+    await asyncio.gather(*tasks)
 
 
 class QueryCounter:
