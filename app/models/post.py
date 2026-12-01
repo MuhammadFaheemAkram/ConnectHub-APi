@@ -30,12 +30,22 @@ makes the retry find the first post instead of creating a second
 
 COUNTERS like_count / comment_count / users.posts_count: stored, changed in
 the same transaction as the row, checked by the reconciler (as in Phase 2).
+
+FAN-OUT STATUS (Phase 4): has this post been copied into its followers'
+timelines? (app/models/timeline.py)
+    PENDING   just created; the fan-out job hasn't run yet
+    DONE      copied: readers find it in their timeline rows
+    SKIPPED   not copied, on purpose: the author is a "celebrity" (too many followers)
+A reader's following feed = their timeline rows + every NOT-DONE post by the
+people they follow (pulled at read time). So a post is in exactly one of
+the two places, and a fresh post is visible before its fan-out has run.
 """
 
 import uuid
 from datetime import datetime
+from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func, text
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, String, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, UUIDPrimaryKeyMixin
@@ -45,6 +55,12 @@ MAX_COMMENT_LENGTH = 500
 
 # Partial-index condition shared by every "live rows only" index.
 ALIVE = text("deleted_at IS NULL")
+
+
+class FanoutStatus(StrEnum):
+    PENDING = "PENDING"
+    DONE = "DONE"
+    SKIPPED = "SKIPPED"
 
 
 class Post(UUIDPrimaryKeyMixin, Base):
@@ -57,8 +73,19 @@ class Post(UUIDPrimaryKeyMixin, Base):
         UniqueConstraint("author_id", "client_id", name="uq_posts_author_client_id"),
         # The global feed: newest live posts first.
         Index("ix_posts_feed", "created_at", "id", postgresql_where=ALIVE),
-        # One person's posts (their profile) and the following feed (Phase 4 measures it).
+        # One person's posts (their profile) and the read-time part of the following feed.
         Index("ix_posts_author_feed", "author_id", "created_at", "id", postgresql_where=ALIVE),
+        # Phase 4: the posts a reader must PULL (not in timelines): small for
+        # ordinary authors (only fresh PENDING posts), all posts of celebrities.
+        Index(
+            "ix_posts_author_pull",
+            "author_id",
+            "created_at",
+            "id",
+            postgresql_where=text("deleted_at IS NULL AND fanout_status <> 'DONE'"),
+        ),
+        # Phase 4: the sweeper's "PENDING for too long" scan stays tiny.
+        Index("ix_posts_fanout_pending", "created_at", postgresql_where=text("fanout_status = 'PENDING'")),
     )
 
     author_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
@@ -70,6 +97,11 @@ class Post(UUIDPrimaryKeyMixin, Base):
     comment_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fanout_status: Mapped[FanoutStatus] = mapped_column(
+        Enum(FanoutStatus, name="fanout_status"),
+        default=FanoutStatus.PENDING,
+        server_default=FanoutStatus.PENDING.value,
+    )
 
     @property
     def is_deleted(self) -> bool:

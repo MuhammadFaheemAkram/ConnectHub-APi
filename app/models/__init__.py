@@ -7,9 +7,19 @@ from app.models.base import Base
 from app.models.device import Device
 from app.models.enums import Language, Platform
 from app.models.graph import Block, Follow, Mute
-from app.models.post import Bookmark, Comment, CommentMention, Post, PostHashtag, PostLike, PostMention
+from app.models.post import (
+    Bookmark,
+    Comment,
+    CommentMention,
+    FanoutStatus,
+    Post,
+    PostHashtag,
+    PostLike,
+    PostMention,
+)
 from app.models.rate_limit import RateLimitCounter
 from app.models.refresh_token import RefreshToken
+from app.models.timeline import Timeline
 from app.models.user import User
 from app.models.user_settings import UserSettings
 
@@ -20,6 +30,7 @@ __all__ = [
     "Comment",
     "CommentMention",
     "Device",
+    "FanoutStatus",
     "Follow",
     "Language",
     "Mute",
@@ -30,6 +41,7 @@ __all__ = [
     "PostMention",
     "RateLimitCounter",
     "RefreshToken",
+    "Timeline",
     "User",
     "UserSettings",
 ]

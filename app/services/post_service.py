@@ -16,24 +16,36 @@ for the previous one's lock. Phase 4 measures that and the alternatives.
 
 LIKE / BOOKMARK RETURN THE UPDATED POST, so the app shows the real new count
 (someone else may have liked it a second ago) instead of guessing +1.
+
+THE FOLLOWING FEED (Phase 4, measured in PHASE_4_SUMMARY.md):
+  FEED_STRATEGY=read (default)  fan-out on read: per-author LATERAL for readers who
+                                follow few people, the global query for the rest
+  FEED_STRATEGY=hybrid          precomputed timelines + pulled celebrities; a
+                                new post enqueues its fan-out job AFTER the
+                                commit (best effort: app/core/queue.py)
+Both are checked against Phase 3's simple query (tests/test_feed_equivalence.py).
 """
 
 import uuid
+from datetime import timedelta
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import clock
+from app.core import clock, queue
+from app.core.config import settings
 from app.core.cursor import Cursor
 from app.core.db_errors import violated_constraint
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.domain.text_entities import find_hashtags, find_mentions, normalize_tag
 from app.models import Post, User
 from app.repositories import ListedUser, PostRepository, PostRow
+from app.repositories.feed_repository import FeedRepository
 from app.schemas import Mention, Page, PostAuthor, PostCreate, PostResponse, UserSummary
 from app.services.profile_service import ProfileService
 
 POST_NOT_FOUND_MESSAGE = "Post not found."
+NEW_COUNT_CAP = 99  # the app shows "99+" above this
 
 
 def author_of(user: User) -> PostAuthor:
@@ -52,6 +64,7 @@ class PostService:
         self.db = db
         self.viewer = viewer
         self.posts = PostRepository(db)
+        self.feed_repo = FeedRepository(db)
         self.profiles = ProfileService(db, viewer)
 
     # ------------------------------------------------------------ building
@@ -153,6 +166,9 @@ class PostService:
         await self.posts.save_post_entities(post, mentioned, find_hashtags(data.content))
         await self.posts.change_posts_count(self.viewer.id, +1)
         await self.db.commit()
+        if settings.feed_strategy == "hybrid":
+            # AFTER the commit: the job must find the post. Best effort; the sweeper catches a lost one.
+            await queue.enqueue("fanout_post", str(post.id), job_id=f"fanout:{post.id}")
         return await self.response_for(post.id), True
 
     async def _replayed(self, existing: Post) -> PostResponse:
@@ -227,7 +243,60 @@ class PostService:
     # ------------------------------------------------------------ lists
 
     async def feed(self, following_only: bool, cursor: Cursor | None, limit: int) -> Page[PostResponse]:
-        return await self.build_page(await self.posts.feed_page(self.viewer.id, following_only, cursor, limit), limit)
+        if not following_only:
+            return await self.build_page(await self.posts.feed_page(self.viewer.id, False, cursor, limit), limit)
+        if settings.feed_strategy == "hybrid":
+            return await self.build_page(await self._following_hybrid(cursor, limit), limit)
+        # ADAPTIVE FAN-OUT ON READ: two query shapes fail in opposite places
+        # (measured on 50,000 users / 2M posts, PHASE_4_SUMMARY.md):
+        #   per-author LATERAL   cost grows with how many people you follow
+        #                        (3,000 followees: ~150-180 ms)
+        #   global newest-first  cost grows with how RARE your people's posts are
+        #                        (3 quiet followees: ~250-430 ms)
+        # PostgreSQL can't pick between two different SQL shapes, so we do, from
+        # the reader's stored following_count (no extra query).
+        if self.viewer.following_count < settings.feed_per_author_below:
+            pairs = await self.feed_repo.read_ids_page(self.viewer.id, cursor, limit)
+            return await self.build_page(await self._rows_for(pairs), limit)
+        return await self.build_page(await self.posts.feed_page(self.viewer.id, True, cursor, limit), limit)
+
+    async def _rows_for(self, pairs) -> list[PostRow]:
+        ids = []
+        for post_id, _ in pairs:
+            ids.append(post_id)
+        return await self.feed_repo.load_rows(ids)
+
+    async def _following_hybrid(self, cursor: Cursor | None, limit: int) -> list[PostRow]:
+        """
+        Recent pages: timelines + pulled posts. When a page reaches the
+        retention horizon (or the cursor is already older), the rest comes
+        from the read-time path for older posts. The cursor is the same kind
+        in both, so the app never notices the switch.
+        """
+        horizon = clock.utc_now() - timedelta(days=settings.feed_timeline_retention_days)
+        pairs: list[tuple[uuid.UUID, object]] = []
+        cursor_is_recent = cursor is None or cursor.created_at >= horizon
+        if cursor_is_recent:
+            pairs = await self.feed_repo.following_ids_page(self.viewer.id, cursor, limit, horizon)
+        if len(pairs) <= limit:
+            # The recent part ran out before limit + 1: continue below the horizon.
+            older_cursor = None if cursor_is_recent else cursor
+            pairs = pairs + await self.feed_repo.older_ids_page(self.viewer.id, older_cursor, limit - len(pairs), horizon)
+        return await self._rows_for(pairs)
+
+    async def new_count(self, following_only: bool, since_id: uuid.UUID) -> tuple[int, bool]:
+        """
+        "N new posts" above the newest post the app shows (since_id).
+        Returns (count, more): count stops at NEW_COUNT_CAP ("99+").
+        """
+        since = await self.posts.get_with_author(since_id)
+        if since is None:
+            raise NotFoundError(POST_NOT_FOUND_MESSAGE)
+        since_post = since[0]
+        found = await self.feed_repo.count_newer(
+            self.viewer.id, following_only, Cursor(created_at=since_post.created_at, id=since_post.id), NEW_COUNT_CAP
+        )
+        return min(found, NEW_COUNT_CAP), found > NEW_COUNT_CAP
 
     async def posts_by(self, user_id: uuid.UUID, cursor: Cursor | None, limit: int) -> Page[PostResponse]:
         await self.profiles.visible_user(user_id)

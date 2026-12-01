@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     # Only needed by the test suite.
     test_database_url: str | None = None
 
+    # Phase 4: the benchmark database (50,000 users, 2M posts). Only the
+    # scale scripts use it (scripts/seed_scale.py, scripts/benchmark_*.py).
+    bench_database_url: str | None = None
+
     # Connection pool: in an async app, THE limit on concurrent database work
     # (see app/core/database.py).
     db_pool_size: int = 10
@@ -61,6 +65,33 @@ class Settings(BaseSettings):
     # NEW: sign-ups per IP address. A social network is a spam target: one
     # script creating thousands of accounts is the first attack it meets.
     register_limit_per_ip_per_minute: int = Field(default=10, ge=1)
+
+    # --- Redis and background jobs (Phase 4) ------------------------------
+    # Database 2: Momentum uses 0 (dev), 14 (bench) and 15 (tests); ConnectHub's tests use 12.
+    redis_url: str = "redis://localhost:6379/2"
+    # How many jobs one worker process runs at the same time.
+    worker_max_jobs: int = Field(default=20, ge=1)
+    # On SIGTERM: stop taking jobs, give running ones this long, then cancel (Momentum Phase 8).
+    worker_shutdown_wait_seconds: int = Field(default=25, ge=0)
+
+    # --- The following feed (Phase 4: measured in PHASE_4_SUMMARY.md) -----
+    # "read":   build it when asked (fan-out on read), choosing the query shape per
+    #           reader (FEED_PER_AUTHOR_BELOW). The measured winner at this scale:
+    #           no writes, no storage, single-digit milliseconds for every kind of reader.
+    # "hybrid": precomputed timelines for most authors + pull celebrities at read time.
+    #           Correct and tested; switch when the measurements in the summary say so.
+    feed_strategy: str = Field(default="read", pattern="^(read|hybrid)$")
+    # FEED_STRATEGY=read: readers following FEWER than this many accounts get the
+    # per-author query (one LATERAL per followee); the others get the single
+    # global newest-first query. Measured crossover: ~80-150 (PHASE_4_SUMMARY.md).
+    feed_per_author_below: int = Field(default=150, ge=0)
+    # Authors with at least this many followers are NOT fanned out (their posts are
+    # pulled at read time): one post would otherwise write this many timeline rows.
+    feed_fanout_threshold: int = Field(default=5000, ge=0)
+    # Timeline rows are kept this long; older pages are built at read time.
+    feed_timeline_retention_days: int = Field(default=30, ge=1)
+    # When you follow someone, their latest N posts are copied into your timeline.
+    feed_backfill_posts: int = Field(default=100, ge=0)
 
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"

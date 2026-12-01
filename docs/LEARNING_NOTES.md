@@ -208,3 +208,63 @@ The API's 280 limit is in code points, enforced by Pydantic and by a `CHECK (cha
 ### 23. A status code isn't proof
 
 The like/delete race test first asserted only "404". Without the protection the like was saved AND the response was 404 (building the response saw the deleted post). Race tests should check the rows, not just the answer.
+
+---
+
+## Phase 4: The Feed at Scale
+
+### 24. Fan-out on read, on write, hybrid
+
+| | When someone posts | When someone reads | Weak spot |
+| --- | --- | --- | --- |
+| on read | nothing | merge the newest posts of everyone you follow | readers who follow many, or whose people rarely post (depends on the query) |
+| on write | copy the post to every follower's timeline | one index range on your timeline | a celebrity post = tens of thousands of rows; storage; backfill on follow |
+| hybrid | copy only for authors below a follower threshold | timeline + celebrities pulled | complexity: two sources, no duplicates, no gaps |
+
+Measured here (50,000 users, 2M posts): fan-out on read, done well, was fast for every reader. Push-everything would have stored ~120 GB of timelines for a 2 GB dataset.
+
+### 25. Data skew: look at the worst user, not the average
+
+`posts WHERE author_id IN (my follows) ORDER BY created_at DESC LIMIT 21` walks the global newest-first index and keeps only my people's posts. If my people post a lot, it stops after a few dozen entries (2–5 ms). If I follow 4 quiet accounts, it walks almost the whole 2-million-entry index (p50 749 ms, worst 8.3 s). The average hid it; a "quiet readers" bucket found it.
+
+### 26. LATERAL: top N per group
+
+```sql
+SELECT p.* FROM my_authors a
+CROSS JOIN LATERAL (
+  SELECT id, created_at FROM posts
+  WHERE author_id = a.author_id AND deleted_at IS NULL
+  ORDER BY created_at DESC LIMIT 21
+) p
+ORDER BY p.created_at DESC LIMIT 21
+```
+
+The subquery runs once per author and may use that author's columns. The cost is (number of authors) × (one short index scan), whatever the table size. Kotlin analogy: `authors.flatMap { newest21(it) }.sortedByDescending { it.createdAt }.take(21)`.
+
+### 27. The application can choose the query shape
+
+The planner picks the best plan for ONE query. It can't turn a global scan into a per-author LATERAL. When two shapes fail in opposite cases, choose in code from data you already have (here `following_count < 150`, measured crossover), and test both shapes against the same reference.
+
+### 28. Generic plans
+
+A prepared statement runs with custom plans (planned with the real values) 5 times; then PostgreSQL may keep a generic plan that ignores the values. Usually good: it saves planning time. Here the hybrid query went from 18 ms to 150–290 ms on its 6th execution, and stayed slow for every reader on that connection. Detect: time a query 10+ times on one connection. Fix for one query: `SET LOCAL plan_cache_mode = force_custom_plan`.
+
+### 29. `OR` across different conditions defeats an index
+
+`WHERE users.id = :me OR users.id IN (SELECT followee_id ...)` can't be one index lookup, so PostgreSQL read all 50,000 users. Rewritten as `(SELECT followee_id ... UNION ALL SELECT :me)` joined to `users` by primary key: 87 lookups instead of a table scan (6.9 ms → 1.5 ms).
+
+### 30. A status column as an outbox
+
+A post is PENDING until the fan-out job writes its timeline rows AND sets DONE in the same transaction. Readers take DONE posts from timelines and everything else from the posts table, so a post is never shown twice or missed. A lost "please fan out" message only delays the copy: the sweeper finds PENDING posts and enqueues them again.
+
+### 31. Benchmarks lie unless you check them
+
+- Warm up first (the first read of a page from disk took 94 ms, later reads 8 ms).
+- After a bulk rewrite, run `CHECKPOINT`. Otherwise you measure the background flush (p95 ~1 s).
+- Measure the worst users, not only the median.
+- Check each design produced the right answer (every like design ended at exactly 1,000).
+- Run it twice; the second run here caught the generic-plan flip and the OR scan.
+
+### 32. Hot counters
+
+One row, many writers: each waits for the previous writer's row lock. Measured on one post: 2,300–3,300 likes/s (stored counter), ~4,800 (counter in its own small table), ~17,000 (16 sharded rows, read = SUM), ~40,000 (no counter, count later). Turning off the synchronous commit barely helped: the time is lock waiting, not the disk.

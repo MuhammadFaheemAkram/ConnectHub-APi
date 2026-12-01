@@ -93,3 +93,11 @@ class CommentCreate(CamelModel):
 
     text: CommentText = Field(examples=["Great point, @maya_chen!"])
     client_id: uuid.UUID | None = Field(default=None, description="Same idea as for posts: no double comments on retry.")
+
+
+class NewPostsCount(CamelModel):
+    """GET /feed/new-count: the "↑ 12 new posts" pill. `hasMore` = more than `count` (show "99+")."""
+
+    count: int
+    has_more: bool
+

@@ -17,7 +17,7 @@ from tests.conftest import (
     create_user,
     login,
     make_client,
-    test_password_hash,
+    shared_password_hash,
     warm_up_pool,
 )
 
@@ -128,7 +128,7 @@ async def test_parallel_sign_ups_with_the_same_name_all_succeed(client, db, monk
     check "is maya_chen free?" together, and four lose the INSERT and retry.
     (Checked: with HANDLE_ATTEMPTS = 1 this test fails.)
     """
-    precomputed = await test_password_hash()
+    precomputed = await shared_password_hash()
 
     async def instant_hash(password):
         return precomputed

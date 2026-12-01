@@ -24,6 +24,8 @@ from app.core.database import engine
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import request_context_middleware
+from app.core.queue import close_queue
+from app.core.redis import close_redis
 
 # Configure logging FIRST, so everything below can log.
 setup_logging(settings.log_level, settings.log_json)
@@ -32,8 +34,10 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Startup before `yield`, shutdown after it. Later phases add Redis and Socket.IO here."""
+    """Startup before `yield`, shutdown after it. Phase 7 adds Socket.IO here."""
     yield  # the app serves requests while we're paused here
+    await close_queue()
+    await close_redis()
     await engine.dispose()
 
 

@@ -27,11 +27,16 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import settings
-import app.core.clock as clock_module
-from app.core.database import create_db_engine, get_db
-from app.core.security import hash_password
-from app.main import app
-from app.models import Base, User, UserSettings
+
+# Phase 4: the tests' Redis database is 12, never next to dev data (2).
+settings.redis_url = "redis://localhost:6379/12"
+
+import app.core.clock as clock_module  # noqa: E402
+import app.core.queue as queue_module  # noqa: E402
+from app.core.database import create_db_engine, get_db  # noqa: E402
+from app.core.security import hash_password  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models import Base, User, UserSettings  # noqa: E402
 
 if settings.test_database_url is None:
     raise RuntimeError("Set TEST_DATABASE_URL in .env before running the tests.")
@@ -46,7 +51,7 @@ _test_password_hash: str | None = None
 API = "/api/v1"
 
 
-async def test_password_hash() -> str:
+async def shared_password_hash() -> str:
     global _test_password_hash
     if _test_password_hash is None:
         _test_password_hash = await hash_password(TEST_PASSWORD)
@@ -95,9 +100,50 @@ async def clean_tables():
         await connection.execute(
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, follows, blocks, mutes, posts, post_likes, "
-                "bookmarks, comments, post_mentions, comment_mentions, post_hashtags, rate_limit_counters CASCADE"
+                "bookmarks, comments, post_mentions, comment_mentions, post_hashtags, timelines, rate_limit_counters CASCADE"
             )
         )
+
+
+class RecordedJobs:
+    """
+    Phase 4: what the API enqueued during a test, instead of sending it to
+    Redis. A test runs them when it wants (run_all), so it can look at the
+    world BEFORE and AFTER the background work, deterministically.
+    """
+
+    def __init__(self):
+        self.jobs: list[tuple[str, tuple]] = []
+
+    async def enqueue(self, function: str, *args, job_id: str) -> bool:
+        self.jobs.append((function, args))
+        return True
+
+    def names(self) -> list[str]:
+        names = []
+        for function, _ in self.jobs:
+            names.append(function)
+        return names
+
+    async def run_all(self) -> None:
+        """Run every recorded job (and any they enqueue) against the TEST database, oldest first."""
+        from app.jobs import feed_jobs
+
+        ctx = {"sessions": TestSessionLocal, "redis": self}
+        while self.jobs:
+            function, args = self.jobs.pop(0)
+            await getattr(feed_jobs, function)(ctx, *args)
+
+    async def enqueue_job(self, function: str, *args, _job_id: str | None = None):
+        """The arq-style method jobs use (the sweeper)."""
+        self.jobs.append((function, args))
+
+
+@pytest.fixture(autouse=True)
+def recorded_jobs(monkeypatch) -> RecordedJobs:
+    recorder = RecordedJobs()
+    monkeypatch.setattr(queue_module, "enqueue", recorder.enqueue)
+    return recorder
 
 
 async def override_get_db():
@@ -126,7 +172,7 @@ async def client():
 async def create_user(email: str, handle: str, name: str = "Test User") -> User:
     """Insert a user AND their settings row directly, with TEST_PASSWORD."""
     async with TestSessionLocal() as session:
-        user = User(email=email, name=name, handle=handle, hashed_password=await test_password_hash())
+        user = User(email=email, name=name, handle=handle, hashed_password=await shared_password_hash())
         session.add(user)
         await session.flush()
         session.add(UserSettings(user_id=user.id))
@@ -183,7 +229,7 @@ async def create_many_users(count: int, prefix: str = "fan") -> list[tuple[str, 
     """
     from app.core.security import create_access_token
 
-    password_hash = await test_password_hash()
+    password_hash = await shared_password_hash()
     people = []
     async with TestSessionLocal() as session:
         for number in range(count):

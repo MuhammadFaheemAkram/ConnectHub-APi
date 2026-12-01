@@ -17,8 +17,8 @@ This is the fifth backend in the learning path:
 | --- | --- | --- |
 | 1 | Foundation, auth, profiles with unique **@handles**, settings, **devices and push tokens** (the session ↔ device link) | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
 | 2 | The social graph: follow (+ 🔔), blocks, mutes, suggestions; **stored counters** (lost updates, **lock ordering** against deadlocks, a reconciler), **keyset cursors**, per-viewer flags without N+1 | ✅ Done ([summary](docs/PHASE_2_SUMMARY.md)) |
-| 3 | Posts (soft delete, **client ids** against double posts, @mentions, #hashtags), likes, bookmarks, comments; **everyone + following feeds** in 4 queries per page; blocks and mutes hide content | ✅ Done, in review ([summary](docs/PHASE_3_SUMMARY.md)) |
-| 4 | The following feed at scale: fan-out on read vs write vs hybrid; hot rows | Planned |
+| 3 | Posts (soft delete, **client ids** against double posts, @mentions, #hashtags), likes, bookmarks, comments; **everyone + following feeds** in 4 queries per page; blocks and mutes hide content | ✅ Done ([summary](docs/PHASE_3_SUMMARY.md)) |
+| 4 | The feed at scale, **measured on 50,000 users / 2M posts**: fan-out on read vs write vs hybrid (all built, equivalence-tested); **adaptive fan-out on read** kept; timelines + arq jobs available; the generic-plan flip; hot-row like counters; "N new posts" | ✅ Done, in review ([summary](docs/PHASE_4_SUMMARY.md)) |
 | 5 | Notifications, **FCM push**, search | Planned |
 | 6 | Media uploads (MinIO, presigned URLs, EXIF stripping) | Planned |
 | 7 | Real-time chat with **Socket.IO** (presence, acks, push fallback) | Planned |
@@ -32,7 +32,7 @@ Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
 
 The same as Momentum: FastAPI (`async def`), SQLAlchemy 2 `AsyncSession` + asyncpg, async Alembic, Pydantic v2 (camelCase JSON), pytest + pytest-asyncio + `httpx.AsyncClient`, Argon2id, JWT + rotating refresh tokens. Python 3.15, PostgreSQL 18 (Postgres.app). Port **8006**.
 
-Later phases add Redis + arq (4), firebase-admin (5), an S3 client + Pillow (6), python-socketio (7) and Prometheus (8).
+Phase 4 added Redis + arq; later phases add firebase-admin (5), an S3 client + Pillow (6), python-socketio (7) and Prometheus (8).
 
 ## Project Structure
 
@@ -48,14 +48,16 @@ connecthub-api/
 │   │   ├── rate_limit.py       ← per-minute counters in PostgreSQL (login, register)
 │   │   ├── db_errors.py        ← which UNIQUE rule did a write break? (email vs handle)
 │   │   ├── cursor.py           ← keyset cursors: opaque (created_at, id) page keys (Phase 2)
+│   │   ├── redis.py, queue.py  ← Redis client and best-effort enqueue (Phase 4)
 │   │   └── exceptions.py, logging.py, middleware.py   ← one error shape, request ids
 │   ├── domain/
 │   │   ├── handles.py          ← @handle rules: normalize, validate, generate (pure functions)
 │   │   └── text_entities.py    ← @mentions and #hashtags in text (Phase 3)
-│   ├── models/                 ← users (+ counters), refresh_tokens (+ installation_id), user_settings, devices, graph (follows, blocks, mutes), post (posts, likes, bookmarks, comments, mentions, hashtags), rate_limit_counters
+│   ├── models/                 ← users (+ counters), refresh_tokens (+ installation_id), user_settings, devices, graph (follows, blocks, mutes), post (posts + fanout_status, likes, bookmarks, comments, mentions, hashtags), timeline (Phase 4), rate_limit_counters
 │   ├── schemas/                ← JSON shapes; MeResponse (with email) vs ProfileResponse (without)
-│   ├── repositories/           ← queries; devices use INSERT ... ON CONFLICT DO UPDATE; graph_repository.py = locks, counters, pages, flags, suggestions; post_repository.py = feeds, batched flags and mentions
+│   ├── repositories/           ← queries; devices use INSERT ... ON CONFLICT DO UPDATE; graph_repository.py = locks, counters, pages, flags, suggestions; post_repository.py = feeds, batched flags and mentions; feed_repository.py = per-author LATERAL, hybrid timelines (Phase 4)
 │   ├── services/               ← auth (handle race, session ↔ device), profiles (visible_user: the block rule), graph, posts, comments, counter_check, settings, devices
+│   ├── jobs/                   ← Phase 4: worker.py (arq), feed_jobs.py (fan-out, backfill, prune, sweeper, trim)
 │   └── api/
 │       ├── deps.py             ← current user, X-Installation-ID, services
 │       └── routes/             ← auth, me (+ blocks, mutes, suggestions, bookmarks), users (+ follow, lists, posts, block, mute), posts (+ likes, bookmarks, comments), feed (+ hashtags), settings, health
@@ -63,8 +65,10 @@ connecthub-api/
 ├── scripts/
 │   ├── seed_demo_data.py       ← the people from both apps' fake data + a follow graph + their posts
 │   ├── demo_content.py         ← the seeded posts, comments, likes, bookmarks (Phase 3)
-│   └── reconcile_counters.py   ← stored counters vs real rows [--fix] (followers, following, posts, likes, comments)
-├── tests/                      ← 150 tests
+│   ├── reconcile_counters.py   ← stored counters vs real rows [--fix] (followers, following, posts, likes, comments)
+│   ├── seed_scale.py           ← 50,000 users / 2M posts on the bench DB, with COPY (Phase 4)
+│   └── benchmark_feed.py, benchmark_feed_crossover.py, benchmark_likes.py   ← Phase 4's measurements
+├── tests/                      ← 189 tests
 └── docs/                       ← ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
 ```
 
@@ -93,7 +97,18 @@ Swagger: http://127.0.0.1:8006/docs. Log in with `demo@connecthub.app` (or any s
 
 ```bash
 python -m pytest -q                          # all tests (needs Postgres)
-python -m scripts.reconcile_counters [--fix] # stored counters vs the follows table
+python -m scripts.reconcile_counters [--fix] # stored counters vs the rows they count
+
+# Phase 4: Redis (brew services run redis) and the worker. The worker is only
+# needed with FEED_STRATEGY=hybrid; the default (read) writes nothing in the background.
+arq app.jobs.worker.WorkerSettings
+
+# Phase 4: the scale benchmarks (BENCH_DATABASE_URL in .env; CHECKPOINT needs
+# GRANT pg_checkpoint TO connecthub_api_user, run once as a superuser)
+python -m scripts.seed_scale                 # 50,000 users, 2M posts (~2 min)
+python -m scripts.benchmark_feed             # read vs hybrid vs push (~10 min)
+python -m scripts.benchmark_feed_crossover   # global vs per-author by following count
+python -m scripts.benchmark_likes            # 1,000 likes on one post, 5 counter designs
 python -m pyflakes app tests scripts alembic # unused imports, undefined names
 alembic revision --autogenerate -m "..."     # a new migration after changing models
 alembic upgrade head                         # apply migrations
@@ -131,6 +146,15 @@ The Android analogy is the same as before: routes ≈ Retrofit interface, servic
 | One session per installation | Someone else logging in on the same phone ends the previous person's session and removes their device |
 | Dates as ISO-8601 UTC with `Z` | Each phone formats them in its own time zone |
 | Theme not in `/settings` | It's per device; language and push preferences are per account |
+
+## Reading Order for Phase 4
+
+1. `docs/PHASE_4_SUMMARY.md` first: the decision and the numbers.
+2. `app/repositories/feed_repository.py`: `pulled_posts` (LATERAL), `read_ids_page`, `my_authors` (the OR lesson), `following_ids_page`, `force_custom_plan`.
+3. `app/services/post_service.py::feed`: the adaptive switch.
+4. `app/models/timeline.py` and `app/jobs/feed_jobs.py`: the hybrid's write side.
+5. `tests/test_feed_equivalence.py`: random worlds, three strategies, one reference.
+6. `scripts/seed_scale.py`, then the three benchmark scripts.
 
 ## Reading Order for Phase 3
 

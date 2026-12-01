@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # RUNTIME dependencies (what the server needs). Pinned.
 # The same stack as Momentum (async). New tools arrive with the phase that needs them:
-#   Phase 4  redis, arq          Phase 5  firebase-admin (FCM push)
+#   Phase 4  redis, arq (below)  Phase 5  firebase-admin (FCM push)
 #   Phase 6  S3 client, Pillow   Phase 7  python-socketio (chat)
 #   Phase 8  prometheus-client
 # On your machine install the dev set instead:  pip install -r requirements-dev.txt
@@ -30,3 +30,8 @@ pydantic-settings==2.16.3
 #   PyJWT:          signs and verifies access tokens
 pwdlib[argon2]==0.4.2
 PyJWT==2.15.1
+
+# Phase 4: Redis (redis.asyncio) and arq, the job queue on Redis, as in
+# Momentum. arq 0.28 needs redis-py < 6, so redis-py is pinned to the last 5.x.
+redis==5.3.1
+arq==0.28.0

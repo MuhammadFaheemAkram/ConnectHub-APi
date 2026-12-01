@@ -24,12 +24,24 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import queue
+from app.core.config import settings
 from app.core.cursor import Cursor, DEFAULT_PAGE_SIZE
 from app.core.exceptions import BlockedError, BusinessRuleError, NotFoundError
 from app.models import User
 from app.repositories import Flags, GraphRepository, ListedUser
 from app.schemas import Page, ProfileResponse, SuggestedUser, UserSummary
 from app.services.profile_service import USER_NOT_FOUND_MESSAGE, ProfileService, build_summary
+
+
+async def enqueue_feed_job(function: str, first_id: uuid.UUID, second_id: uuid.UUID) -> None:
+    """
+    A unique job id per call (follow, unfollow, follow again within the hour
+    must each run: arq would IGNORE a repeated id it still remembers).
+    """
+    if settings.feed_strategy != "hybrid":
+        return  # no timelines to maintain
+    await queue.enqueue(function, str(first_id), str(second_id), job_id=f"{function}:{first_id}:{second_id}:{uuid.uuid4()}")
 
 
 class GraphService:
@@ -72,21 +84,29 @@ class GraphService:
         elif notify_posts is not None:
             await self.graph.set_notify_posts(self.viewer.id, target.id, notify_posts)
         await self.db.commit()
+        if created:
+            # Phase 4: copy their recent posts into my timeline (best effort, after the commit).
+            await enqueue_feed_job("backfill_follow", self.viewer.id, target.id)
         return await self._fresh_profile(target)
 
     async def unfollow(self, target_id: uuid.UUID) -> ProfileResponse:
         """DELETE: idempotent. Not following them already = nothing changes."""
         target = await self.profiles.visible_user(target_id)
         await self.graph.lock_users(self.viewer.id, target.id)
-        await self._remove_follow(self.viewer.id, target.id)
+        removed = await self._remove_follow(self.viewer.id, target.id)
         await self.db.commit()
+        if removed:
+            # Phase 4: reads already ignore their rows; this only frees the space.
+            await enqueue_feed_job("prune_author", self.viewer.id, target.id)
         return await self._fresh_profile(target)
 
-    async def _remove_follow(self, follower_id: uuid.UUID, followee_id: uuid.UUID) -> None:
+    async def _remove_follow(self, follower_id: uuid.UUID, followee_id: uuid.UUID) -> bool:
         """Delete one follow and, only if a row really went, its two counters. Caller holds the locks."""
         if await self.graph.delete_follow(follower_id, followee_id):
             await self.graph.change_following_count(follower_id, -1)
             await self.graph.change_followers_count(followee_id, -1)
+            return True
+        return False
 
     async def _fresh_profile(self, target: User) -> ProfileResponse:
         """
@@ -111,9 +131,13 @@ class GraphService:
             raise NotFoundError(USER_NOT_FOUND_MESSAGE)
         await self.graph.lock_users(self.viewer.id, target_id)
         await self.graph.insert_block(self.viewer.id, target_id)
-        await self._remove_follow(self.viewer.id, target_id)
-        await self._remove_follow(target_id, self.viewer.id)
+        i_followed = await self._remove_follow(self.viewer.id, target_id)
+        they_followed = await self._remove_follow(target_id, self.viewer.id)
         await self.db.commit()
+        if i_followed:
+            await enqueue_feed_job("prune_author", self.viewer.id, target_id)
+        if they_followed:
+            await enqueue_feed_job("prune_author", target_id, self.viewer.id)
 
     async def unblock(self, target_id: uuid.UUID) -> None:
         """Lifting a block does NOT restore the follows it removed (as on Instagram and X)."""
