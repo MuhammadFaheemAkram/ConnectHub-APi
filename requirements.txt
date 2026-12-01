@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # RUNTIME dependencies (what the server needs). Pinned.
 # The same stack as Momentum (async). New tools arrive with the phase that needs them:
-#   Phase 4  redis, arq (below)  Phase 5  firebase-admin (FCM push)
+#   Phase 4  redis, arq (below)  Phase 5  firebase-admin (below)
 #   Phase 6  S3 client, Pillow   Phase 7  python-socketio (chat)
 #   Phase 8  prometheus-client
 # On your machine install the dev set instead:  pip install -r requirements-dev.txt
@@ -35,3 +35,10 @@ PyJWT==2.15.1
 # Momentum. arq 0.28 needs redis-py < 6, so redis-py is pinned to the last 5.x.
 redis==5.3.1
 arq==0.28.0
+
+# Phase 5: Firebase Cloud Messaging (push). The official Admin SDK: OAuth with
+# the service-account key, the FCM v1 message format (Android + APNs options),
+# typed errors (UnregisteredError, ...) and send_each_async (HTTP/2, async).
+# It pulls Firestore/Storage clients we don't use, and pins httpx to 0.28.x.
+firebase-admin==7.8.0
+

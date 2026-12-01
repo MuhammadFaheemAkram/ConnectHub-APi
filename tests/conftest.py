@@ -30,6 +30,9 @@ from app.core.config import settings
 
 # Phase 4: the tests' Redis database is 12, never next to dev data (2).
 settings.redis_url = "redis://localhost:6379/12"
+# Phase 5: tests NEVER talk to Firebase, whatever .env says (PUSH_PROVIDER=fcm
+# on a developer's machine). Tests that look at pushes use FakePushSender.
+settings.push_provider = "log"
 
 import app.core.clock as clock_module  # noqa: E402
 import app.core.queue as queue_module  # noqa: E402
@@ -61,11 +64,19 @@ async def shared_password_hash() -> str:
 @pytest.fixture(scope="session", autouse=True)
 async def create_test_tables():
     """Once per test run: fresh tables built from the models (sync DDL via run_sync)."""
+    from app.models.hashtag_stats import CREATE_SQL, DROP_SQL
+
     async with test_engine.begin() as connection:
+        await connection.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+        await connection.execute(text(DROP_SQL))  # a view depends on the tables: drop it first
         await connection.run_sync(Base.metadata.drop_all)
         await connection.run_sync(Base.metadata.create_all)
+        # Phase 5: the materialized view isn't part of the models (create_all can't make it).
+        for statement in CREATE_SQL:
+            await connection.execute(text(statement))
     yield
     async with test_engine.begin() as connection:
+        await connection.execute(text(DROP_SQL))
         await connection.run_sync(Base.metadata.drop_all)
     await test_engine.dispose()
 
@@ -100,7 +111,8 @@ async def clean_tables():
         await connection.execute(
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, follows, blocks, mutes, posts, post_likes, "
-                "bookmarks, comments, post_mentions, comment_mentions, post_hashtags, timelines, rate_limit_counters CASCADE"
+                "bookmarks, comments, post_mentions, comment_mentions, post_hashtags, timelines, activities, notifications, "
+                "notification_actors, rate_limit_counters CASCADE"
             )
         )
 
@@ -114,29 +126,93 @@ class RecordedJobs:
 
     def __init__(self):
         self.jobs: list[tuple[str, tuple]] = []
+        # Jobs enqueued with a delay (_defer_by): kept aside until release_deferred(),
+        # so run_all() doesn't loop on "come back in 60 s" jobs under a frozen clock.
+        self.deferred: list[tuple[str, tuple, float]] = []
 
     async def enqueue(self, function: str, *args, job_id: str) -> bool:
         self.jobs.append((function, args))
         return True
 
-    def names(self) -> list[str]:
+    def only(self, *names: str) -> list[tuple[str, tuple]]:
+        """The recorded jobs with these function names (Phase 5 adds process_activity to most actions)."""
+        found = []
+        for function, args in self.jobs:
+            if function in names:
+                found.append((function, args))
+        return found
+
+    def names(self, *only: str) -> list[str]:
         names = []
         for function, _ in self.jobs:
-            names.append(function)
+            if not only or function in only:
+                names.append(function)
         return names
 
-    async def run_all(self) -> None:
+    async def run_all(self, ctx_extra: dict | None = None) -> None:
         """Run every recorded job (and any they enqueue) against the TEST database, oldest first."""
-        from app.jobs import feed_jobs
+        from app.jobs import feed_jobs, notification_jobs
 
         ctx = {"sessions": TestSessionLocal, "redis": self}
+        if ctx_extra:
+            ctx.update(ctx_extra)
         while self.jobs:
             function, args = self.jobs.pop(0)
-            await getattr(feed_jobs, function)(ctx, *args)
+            module = feed_jobs if hasattr(feed_jobs, function) else notification_jobs
+            await getattr(module, function)(ctx, *args)
 
-    async def enqueue_job(self, function: str, *args, _job_id: str | None = None):
-        """The arq-style method jobs use (the sweeper)."""
-        self.jobs.append((function, args))
+    async def enqueue_job(self, function: str, *args, _job_id: str | None = None, _defer_by=None):
+        """The arq-style method jobs use (sweepers, push retries)."""
+        if _defer_by:
+            self.deferred.append((function, args, _defer_by))
+        else:
+            self.jobs.append((function, args))
+
+    def release_deferred(self) -> list[float]:
+        """Move the delayed jobs to the queue (the test moves the clock first); returns their delays."""
+        delays = []
+        for function, args, delay in self.deferred:
+            self.jobs.append((function, args))
+            delays.append(delay)
+        self.deferred = []
+        return delays
+
+
+class FakePushSender:
+    """
+    Phase 5: stands in for FCM. Records every message; `dead_tokens` answer
+    UNREGISTERED, and `temporarily_down = True` makes every send a retryable failure.
+    """
+
+    def __init__(self):
+        self.sent: list = []
+        self.dead_tokens: set[str] = set()
+        self.temporarily_down = False
+
+    async def send(self, messages):
+        from app.core.push import PushResult
+
+        results = []
+        for message in messages:
+            if message.token in self.dead_tokens:
+                results.append(PushResult(token=message.token, ok=False, dead_token=True, error="UnregisteredError"))
+            elif self.temporarily_down:
+                results.append(PushResult(token=message.token, ok=False, retry=True, error="UnavailableError"))
+            else:
+                self.sent.append(message)
+                results.append(PushResult(token=message.token, ok=True))
+        return results
+
+    def titles(self) -> list[str]:
+        titles = []
+        for message in self.sent:
+            titles.append(message.title)
+        return titles
+
+
+@pytest.fixture
+def push_sender() -> FakePushSender:
+    return FakePushSender()
 
 
 @pytest.fixture(autouse=True)

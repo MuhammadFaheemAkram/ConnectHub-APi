@@ -28,9 +28,10 @@ from app.core import queue
 from app.core.config import settings
 from app.core.cursor import Cursor, DEFAULT_PAGE_SIZE
 from app.core.exceptions import BlockedError, BusinessRuleError, NotFoundError
-from app.models import User
+from app.models import ActivityKind, User
 from app.repositories import Flags, GraphRepository, ListedUser
 from app.schemas import Page, ProfileResponse, SuggestedUser, UserSummary
+from app.services.activity_log import ActivityLog
 from app.services.profile_service import USER_NOT_FOUND_MESSAGE, ProfileService, build_summary
 
 
@@ -78,12 +79,16 @@ class GraphService:
 
         wanted_bell = True if notify_posts is None else notify_posts
         created = await self.graph.insert_follow(self.viewer.id, target.id, wanted_bell)
+        activities = ActivityLog(self.db)
         if created:
             await self.graph.change_following_count(self.viewer.id, +1)
             await self.graph.change_followers_count(target.id, +1)
+            # Phase 5: "Sara started following you", in the same transaction as the follow.
+            activities.add(ActivityKind.FOLLOW, actor_id=self.viewer.id, target_user_id=target.id)
         elif notify_posts is not None:
             await self.graph.set_notify_posts(self.viewer.id, target.id, notify_posts)
         await self.db.commit()
+        await activities.announce()
         if created:
             # Phase 4: copy their recent posts into my timeline (best effort, after the commit).
             await enqueue_feed_job("backfill_follow", self.viewer.id, target.id)

@@ -18,8 +18,8 @@ This is the fifth backend in the learning path:
 | 1 | Foundation, auth, profiles with unique **@handles**, settings, **devices and push tokens** (the session ↔ device link) | ✅ Done ([summary](docs/PHASE_1_SUMMARY.md)) |
 | 2 | The social graph: follow (+ 🔔), blocks, mutes, suggestions; **stored counters** (lost updates, **lock ordering** against deadlocks, a reconciler), **keyset cursors**, per-viewer flags without N+1 | ✅ Done ([summary](docs/PHASE_2_SUMMARY.md)) |
 | 3 | Posts (soft delete, **client ids** against double posts, @mentions, #hashtags), likes, bookmarks, comments; **everyone + following feeds** in 4 queries per page; blocks and mutes hide content | ✅ Done ([summary](docs/PHASE_3_SUMMARY.md)) |
-| 4 | The feed at scale, **measured on 50,000 users / 2M posts**: fan-out on read vs write vs hybrid (all built, equivalence-tested); **adaptive fan-out on read** kept; timelines + arq jobs available; the generic-plan flip; hot-row like counters; "N new posts" | ✅ Done, in review ([summary](docs/PHASE_4_SUMMARY.md)) |
-| 5 | Notifications, **FCM push**, search | Planned |
+| 4 | The feed at scale, **measured on 50,000 users / 2M posts**: fan-out on read vs write vs hybrid (all built, equivalence-tested); **adaptive fan-out on read** kept; timelines + arq jobs available; the generic-plan flip; hot-row like counters; "N new posts" | ✅ Done ([summary](docs/PHASE_4_SUMMARY.md)) |
+| 5 | Notifications: an **activity outbox**, grouped Activity ("Maya and 12 others"), **FCM push** (firebase-admin) with coalescing, retries and dead-token cleanup; search: **KNN trigram** people, full-text posts (statistics fix: 3.6 s → 2.5 ms), hashtags from a **materialized view** | ✅ Done, in review ([summary](docs/PHASE_5_SUMMARY.md)) |
 | 6 | Media uploads (MinIO, presigned URLs, EXIF stripping) | Planned |
 | 7 | Real-time chat with **Socket.IO** (presence, acks, push fallback) | Planned |
 | 8 | Safety and production | Planned |
@@ -32,7 +32,7 @@ Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
 
 The same as Momentum: FastAPI (`async def`), SQLAlchemy 2 `AsyncSession` + asyncpg, async Alembic, Pydantic v2 (camelCase JSON), pytest + pytest-asyncio + `httpx.AsyncClient`, Argon2id, JWT + rotating refresh tokens. Python 3.15, PostgreSQL 18 (Postgres.app). Port **8006**.
 
-Phase 4 added Redis + arq; later phases add firebase-admin (5), an S3 client + Pillow (6), python-socketio (7) and Prometheus (8).
+Phase 4 added Redis + arq, Phase 5 firebase-admin; later phases add, an S3 client + Pillow (6), python-socketio (7) and Prometheus (8).
 
 ## Project Structure
 
@@ -49,26 +49,30 @@ connecthub-api/
 │   │   ├── db_errors.py        ← which UNIQUE rule did a write break? (email vs handle)
 │   │   ├── cursor.py           ← keyset cursors: opaque (created_at, id) page keys (Phase 2)
 │   │   ├── redis.py, queue.py  ← Redis client and best-effort enqueue (Phase 4)
+│   │   ├── push.py             ← FCM / log senders, what each FCM answer means (Phase 5)
 │   │   └── exceptions.py, logging.py, middleware.py   ← one error shape, request ids
 │   ├── domain/
 │   │   ├── handles.py          ← @handle rules: normalize, validate, generate (pure functions)
-│   │   └── text_entities.py    ← @mentions and #hashtags in text (Phase 3)
-│   ├── models/                 ← users (+ counters), refresh_tokens (+ installation_id), user_settings, devices, graph (follows, blocks, mutes), post (posts + fanout_status, likes, bookmarks, comments, mentions, hashtags), timeline (Phase 4), rate_limit_counters
+│   │   ├── text_entities.py    ← @mentions and #hashtags in text (Phase 3)
+│   │   └── push_texts.py       ← push texts in en/es/fr/de (Phase 5)
+│   ├── models/                 ← users (+ counters), refresh_tokens (+ installation_id), user_settings, devices, graph (follows, blocks, mutes), post (posts + fanout_status, likes, bookmarks, comments, mentions, hashtags), timeline (Phase 4), notification (activities, notifications, actors) + hashtag_stats view (Phase 5), rate_limit_counters
 │   ├── schemas/                ← JSON shapes; MeResponse (with email) vs ProfileResponse (without)
 │   ├── repositories/           ← queries; devices use INSERT ... ON CONFLICT DO UPDATE; graph_repository.py = locks, counters, pages, flags, suggestions; post_repository.py = feeds, batched flags and mentions; feed_repository.py = per-author LATERAL, hybrid timelines (Phase 4)
-│   ├── services/               ← auth (handle race, session ↔ device), profiles (visible_user: the block rule), graph, posts, comments, counter_check, settings, devices
-│   ├── jobs/                   ← Phase 4: worker.py (arq), feed_jobs.py (fan-out, backfill, prune, sweeper, trim)
+│   ├── services/               ← auth (handle race, session ↔ device), profiles (visible_user: the block rule), graph, posts, comments, activity_log, notifications, search, counter_check, settings, devices
+│   ├── jobs/                   ← worker.py (arq); feed_jobs.py (Phase 4); notification_jobs.py (Phase 5: activities, pushes, sweepers)
 │   └── api/
 │       ├── deps.py             ← current user, X-Installation-ID, services
-│       └── routes/             ← auth, me (+ blocks, mutes, suggestions, bookmarks), users (+ follow, lists, posts, block, mute), posts (+ likes, bookmarks, comments), feed (+ hashtags), settings, health
+│       └── routes/             ← auth, me (+ blocks, mutes, suggestions, bookmarks), users (+ follow, lists, posts, block, mute), posts (+ likes, bookmarks, comments), feed (+ hashtags), notifications, search, settings, health
 ├── alembic/                    ← migrations (async template)
 ├── scripts/
 │   ├── seed_demo_data.py       ← the people from both apps' fake data + a follow graph + their posts
 │   ├── demo_content.py         ← the seeded posts, comments, likes, bookmarks (Phase 3)
 │   ├── reconcile_counters.py   ← stored counters vs real rows [--fix] (followers, following, posts, likes, comments)
 │   ├── seed_scale.py           ← 50,000 users / 2M posts on the bench DB, with COPY (Phase 4)
-│   └── benchmark_feed.py, benchmark_feed_crossover.py, benchmark_likes.py   ← Phase 4's measurements
-├── tests/                      ← 189 tests
+│   ├── benchmark_feed.py, benchmark_feed_crossover.py, benchmark_likes.py   ← Phase 4's measurements
+│   ├── benchmark_search.py     ← Phase 5's search measurements
+│   └── check_fcm.py            ← Firebase credentials dry run / one real test push
+├── tests/                      ← 228 tests
 └── docs/                       ← ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
 ```
 
@@ -99,9 +103,15 @@ Swagger: http://127.0.0.1:8006/docs. Log in with `demo@connecthub.app` (or any s
 python -m pytest -q                          # all tests (needs Postgres)
 python -m scripts.reconcile_counters [--fix] # stored counters vs the rows they count
 
-# Phase 4: Redis (brew services run redis) and the worker. The worker is only
-# needed with FEED_STRATEGY=hybrid; the default (read) writes nothing in the background.
+# Redis (brew services run redis) and the WORKER. From Phase 5 on it must run
+# next to the API: it turns activities into notifications and sends the pushes.
 arq app.jobs.worker.WorkerSettings
+
+# Phase 5: Firebase. PUSH_PROVIDER=log (default) only logs pushes. For real ones:
+# PUSH_PROVIDER=fcm + FIREBASE_CREDENTIALS_FILE=secrets/firebase-service-account.json
+python -m scripts.check_fcm                  # dry run: are the credentials accepted?
+python -m scripts.check_fcm --token <token>  # one real push to a device
+python -m scripts.benchmark_search           # search timings on the bench DB
 
 # Phase 4: the scale benchmarks (BENCH_DATABASE_URL in .env; CHECKPOINT needs
 # GRANT pg_checkpoint TO connecthub_api_user, run once as a superuser)
@@ -146,6 +156,15 @@ The Android analogy is the same as before: routes ≈ Retrofit interface, servic
 | One session per installation | Someone else logging in on the same phone ends the previous person's session and removes their device |
 | Dates as ISO-8601 UTC with `Z` | Each phone formats them in its own time zone |
 | Theme not in `/settings` | It's per device; language and push preferences are per account |
+
+## Reading Order for Phase 5
+
+1. `app/models/notification.py`: the outbox, the inbox, grouping, push states.
+2. `app/services/activity_log.py` and where it's called (follow, like, comment, post).
+3. `app/jobs/notification_jobs.py`: `process_activity` → `_recipients` → `_join_group`; `push_notifications`.
+4. `app/core/push.py`: `classify`.
+5. `tests/test_notifications.py`: coalescing, dead tokens, retries.
+6. `app/services/search_service.py` and `docs/PHASE_5_SUMMARY.md` (the search measurements).
 
 ## Reading Order for Phase 4
 

@@ -268,3 +268,69 @@ A post is PENDING until the fan-out job writes its timeline rows AND sets DONE i
 ### 32. Hot counters
 
 One row, many writers: each waits for the previous writer's row lock. Measured on one post: 2,300–3,300 likes/s (stored counter), ~4,800 (counter in its own small table), ~17,000 (16 sharded rows, read = SUM), ~40,000 (no counter, count later). Turning off the synchronous commit barely helped: the time is lock waiting, not the disk.
+
+---
+
+## Phase 5: Notifications, Push, Search
+
+### 33. The outbox, in two steps
+
+```text
+request:  INSERT like + INSERT activity            -- one transaction: both or neither
+worker:   activity -> notification rows, processed_at   -- one transaction
+worker:   PENDING notification -> FCM -> SENT           -- one transaction per batch
+```
+
+Each step is triggered by a queue message (fast) and by a sweeper that finds rows left behind (safe). Each job claims its rows with `FOR UPDATE SKIP LOCKED` and checks their state, so a duplicate message does nothing.
+
+### 34. "Join the open group, or start one" in one statement
+
+```sql
+INSERT INTO notifications (recipient_id, group_key, ...) VALUES (...)
+ON CONFLICT (recipient_id, group_key) WHERE read_at IS NULL
+DO UPDATE SET comment_id = coalesce(EXCLUDED.comment_id, notifications.comment_id)
+RETURNING id;
+```
+
+The conflict target is a PARTIAL unique index (`WHERE read_at IS NULL`): only unread rows compete, so a read group is closed and the next event creates a new row.
+
+### 35. What FCM's answers mean
+
+| Answer | Action |
+| --- | --- |
+| success | done (FCM accepted it; delivery is up to the device) |
+| UNREGISTERED, SENDER_ID_MISMATCH, invalid token | delete the token |
+| UNAVAILABLE, INTERNAL, QUOTA_EXCEEDED | retry later, exponential backoff (5, 10, 20 s ...) |
+| THIRD_PARTY_AUTH_ERROR (APNs key missing) | configuration problem: log, don't retry, keep the token |
+
+### 36. Fewer, better pushes
+
+- Group by target ("Maya and 12 others").
+- Count each person once (a table with a primary key on (group, person)).
+- Coalesce: at most one push per group per minute; the delayed one carries the final count.
+- Collapse on the device: same `tag` (Android) / `apns-collapse-id` (iOS) = replace, not stack.
+- Expire: don't deliver a 10-minute-old "liked your post".
+
+### 37. Trigram search and KNN
+
+pg_trgm compares 3-letter pieces: `word_similarity('nadya', 'Nadia Khan') = 0.5`. A GIN trigram index finds every match (and then you score them all); a **GiST** trigram index can also return them **closest first** (`ORDER BY col <->> 'q' LIMIT 200`), so you read 200 candidates no matter how many match. Rerank those with your own rules (score, then followers).
+
+### 38. Statistics targets
+
+The planner estimates "how many rows match" from samples. For a tsvector it keeps the most common words; a rare word typed as a prefix (`1999999:*`) fell through, the guess was 39,996 rows, and the planner picked a plan that walked 2 million posts (3.9 s). `ALTER TABLE posts ALTER COLUMN search_vector SET STATISTICS 10000` + `ANALYZE` gave it enough detail: estimate 4, real 1, 0.09 ms. Always compare EXPLAIN's estimated rows with the actual rows.
+
+### 39. statement_timeout as a seat belt
+
+`SET LOCAL statement_timeout = 2000` makes PostgreSQL cancel the statement after 2 s, for this transaction only. Better a "try more specific words" error than one search holding a connection and a CPU for 10 s while everyone else waits.
+
+### 40. Materialized views
+
+A view whose result is stored. `REFRESH MATERIALIZED VIEW CONCURRENTLY v` recomputes it while readers keep the old data (it needs a unique index). Right when the answer is expensive, asked often, and may be a few minutes old (hashtag counts: 107 ms → 0.3 ms).
+
+### 41. Window functions
+
+```sql
+row_number() OVER (PARTITION BY notification_id ORDER BY created_at DESC)
+```
+
+numbers the rows inside each group without collapsing them (GROUP BY would). Filter `<= 3` outside and you have "the 3 newest actors of every notification" in one query.

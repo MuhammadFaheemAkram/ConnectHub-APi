@@ -93,6 +93,26 @@ class Settings(BaseSettings):
     # When you follow someone, their latest N posts are copied into your timeline.
     feed_backfill_posts: int = Field(default=100, ge=0)
 
+    # --- Notifications and push (Phase 5) ---------------------------------
+    # "log" (default): pushes are written to the log, nothing leaves the machine.
+    # "fcm": Firebase Cloud Messaging with the service-account key below.
+    push_provider: str = Field(default="log", pattern="^(log|fcm)$")
+    # The Firebase service-account JSON (a SECRET: keep it outside git, e.g. secrets/).
+    firebase_credentials_file: str | None = None
+    # A busy group ("Maya and 12 others liked...") pushes at most once per this long.
+    push_coalesce_seconds: int = Field(default=60, ge=0)
+    # A push not delivered within this long is dropped (late "liked your post" = noise).
+    push_expiry_minutes: int = Field(default=10, ge=1)
+    # Temporary FCM failures are retried this many times, with growing delays.
+    push_max_attempts: int = Field(default=5, ge=1)
+    # Devices not seen (no app start / token refresh) for this long are removed.
+    device_stale_days: int = Field(default=60, ge=1)
+
+    # --- Search (Phase 5) --------------------------------------------------
+    # Post search is cancelled after this long (503 SEARCH_TIMEOUT): a misjudged
+    # plan must not hold a database connection for seconds.
+    search_timeout_ms: int = Field(default=2000, ge=1)
+
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"
     log_json: bool = False

@@ -38,10 +38,11 @@ from app.core.cursor import Cursor
 from app.core.db_errors import violated_constraint
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.domain.text_entities import find_hashtags, find_mentions, normalize_tag
-from app.models import Post, User
+from app.models import ActivityKind, Post, User
 from app.repositories import ListedUser, PostRepository, PostRow
 from app.repositories.feed_repository import FeedRepository
 from app.schemas import Mention, Page, PostAuthor, PostCreate, PostResponse, UserSummary
+from app.services.activity_log import ActivityLog
 from app.services.profile_service import ProfileService
 
 POST_NOT_FOUND_MESSAGE = "Post not found."
@@ -165,7 +166,13 @@ class PostService:
         mentioned = await self.posts.users_by_handles(find_mentions(data.content))
         await self.posts.save_post_entities(post, mentioned, find_hashtags(data.content))
         await self.posts.change_posts_count(self.viewer.id, +1)
+        # Phase 5: tell the 🔔 followers, and the people mentioned (same transaction).
+        activities = ActivityLog(self.db)
+        activities.add(ActivityKind.NEW_POST, actor_id=self.viewer.id, post_id=post.id)
+        if mentioned:
+            activities.add(ActivityKind.MENTION, actor_id=self.viewer.id, post_id=post.id)
         await self.db.commit()
+        await activities.announce()
         if settings.feed_strategy == "hybrid":
             # AFTER the commit: the job must find the post. Best effort; the sweeper catches a lost one.
             await queue.enqueue("fanout_post", str(post.id), job_id=f"fanout:{post.id}")
@@ -206,9 +213,13 @@ class PostService:
     async def like(self, post_id: uuid.UUID) -> PostResponse:
         await self.visible_post(post_id)
         post = await self._lock_alive(post_id)
+        activities = ActivityLog(self.db)
         if await self.posts.insert_like(post.id, self.viewer.id):
             await self.posts.change_like_count(post.id, +1)
+            # Phase 5: only a NEW like is announced: a retried PUT announces nothing.
+            activities.add(ActivityKind.LIKE, actor_id=self.viewer.id, post_id=post.id)
         await self.db.commit()
+        await activities.announce()
         return await self.response_for(post_id)
 
     async def unlike(self, post_id: uuid.UUID) -> PostResponse:

@@ -23,9 +23,10 @@ from app.core.cursor import Cursor
 from app.core.db_errors import violated_constraint
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.domain.text_entities import find_mentions
-from app.models import Comment, User
+from app.models import ActivityKind, Comment, User
 from app.repositories import CommentRow, PostRepository
 from app.schemas import CommentCreate, CommentResponse, Page
+from app.services.activity_log import ActivityLog
 from app.services.post_service import POST_NOT_FOUND_MESSAGE, PostService, author_of, mentions_from
 
 COMMENT_NOT_FOUND_MESSAGE = "Comment not found."
@@ -101,7 +102,13 @@ class CommentService:
         mentioned = await self.posts.users_by_handles(find_mentions(data.text))
         await self.posts.save_comment_mentions(comment, mentioned)
         await self.posts.change_comment_count(post_id, +1)
+        # Phase 5: tell the post's author, and the people mentioned (same transaction).
+        activities = ActivityLog(self.db)
+        activities.add(ActivityKind.COMMENT, actor_id=self.viewer.id, post_id=post_id, comment_id=comment.id)
+        if mentioned:
+            activities.add(ActivityKind.MENTION, actor_id=self.viewer.id, post_id=post_id, comment_id=comment.id)
         await self.db.commit()
+        await activities.announce()
         responses = await self._responses([CommentRow(comment=comment, author=self.viewer)], post_author_id)
         return responses[0], True
 

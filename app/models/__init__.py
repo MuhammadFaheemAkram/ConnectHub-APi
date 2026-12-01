@@ -7,6 +7,14 @@ from app.models.base import Base
 from app.models.device import Device
 from app.models.enums import Language, Platform
 from app.models.graph import Block, Follow, Mute
+from app.models.notification import (
+    Activity,
+    ActivityKind,
+    Notification,
+    NotificationActor,
+    NotificationKind,
+    PushState,
+)
 from app.models.post import (
     Bookmark,
     Comment,
@@ -24,6 +32,8 @@ from app.models.user import User
 from app.models.user_settings import UserSettings
 
 __all__ = [
+    "Activity",
+    "ActivityKind",
     "Base",
     "Block",
     "Bookmark",
@@ -34,11 +44,15 @@ __all__ = [
     "Follow",
     "Language",
     "Mute",
+    "Notification",
+    "NotificationActor",
+    "NotificationKind",
     "Platform",
     "Post",
     "PostHashtag",
     "PostLike",
     "PostMention",
+    "PushState",
     "RateLimitCounter",
     "RefreshToken",
     "Timeline",

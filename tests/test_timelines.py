@@ -41,7 +41,7 @@ async def status_of(post_id: str) -> FanoutStatus:
 
 async def test_creating_a_post_enqueues_its_fanout(user_client, recorded_jobs):
     post = await new_post(user_client)
-    assert recorded_jobs.jobs == [("fanout_post", (post["id"],))]
+    assert recorded_jobs.only("fanout_post") == [("fanout_post", (post["id"],))]
 
 
 async def test_fanout_copies_to_followers_and_author(user_client, other_client, third_client, recorded_jobs):
@@ -96,7 +96,7 @@ async def test_unfollow_hides_at_once_and_the_prune_frees_space(user_client, oth
     assert sara in await timeline_owners(post["id"])
 
     await user_client.delete(f"{API}/users/{omar}/follow")
-    assert recorded_jobs.names() == ["prune_author"]
+    assert recorded_jobs.names("fanout_post", "backfill_follow", "prune_author") == ["prune_author"]
     assert await feed_contents(user_client, "following") == []  # BEFORE the prune runs
     await recorded_jobs.run_all()
     assert sara not in await timeline_owners(post["id"])
@@ -120,7 +120,7 @@ async def test_backfill_after_a_follow(user_client, other_client, recorded_jobs)
     await recorded_jobs.run_all()  # fanned out to Omar's (zero) followers
 
     await user_client.put(f"{API}/users/{omar}/follow")
-    assert recorded_jobs.names() == ["backfill_follow"]
+    assert recorded_jobs.names("fanout_post", "backfill_follow", "prune_author") == ["backfill_follow"]
     assert await feed_contents(user_client, "following") == []  # not yet...
     await recorded_jobs.run_all()
     assert await feed_contents(user_client, "following") == ["before you followed"]  # ...now
@@ -133,7 +133,7 @@ async def test_block_prunes_both_directions(user_client, other_client, recorded_
     await other_client.put(f"{API}/users/{sara}/follow")
     recorded_jobs.jobs.clear()
     await user_client.put(f"{API}/users/{omar}/block")
-    assert sorted(recorded_jobs.jobs) == sorted([("prune_author", (sara, omar)), ("prune_author", (omar, sara))])
+    assert sorted(recorded_jobs.only("prune_author")) == sorted([("prune_author", (sara, omar)), ("prune_author", (omar, sara))])
 
 
 async def test_sweeper_requeues_only_old_pending_posts(user_client, recorded_jobs, frozen_clock):
@@ -149,7 +149,7 @@ async def test_sweeper_requeues_only_old_pending_posts(user_client, recorded_job
         await db.commit()
     count = await feed_jobs.sweep_pending_fanouts({"sessions": TestSessionLocal, "redis": recorded_jobs})
     assert count == 1
-    assert recorded_jobs.jobs == [("fanout_post", (str(stuck.id),))]
+    assert recorded_jobs.only("fanout_post") == [("fanout_post", (str(stuck.id),))]
 
 
 async def test_trim_deletes_only_old_rows(user_client, frozen_clock, monkeypatch):
@@ -228,7 +228,7 @@ async def test_read_strategy_writes_nothing_in_the_background(user_client, other
     await user_client.put(f"{API}/users/{omar}/follow")
     await new_post(other_client, "read me")
     await user_client.delete(f"{API}/users/{omar}/follow")
-    assert recorded_jobs.jobs == []
+    assert recorded_jobs.only("fanout_post", "backfill_follow", "prune_author") == []
     async with TestSessionLocal() as db:
         db.add(Post(author_id=uuid.UUID(omar), content="old pending", created_at=frozen_clock.now() - timedelta(minutes=5)))
         await db.commit()

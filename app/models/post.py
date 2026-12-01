@@ -45,7 +45,20 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, String, UniqueConstraint, func, text
+from sqlalchemy import (
+    CheckConstraint,
+    Computed,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, UUIDPrimaryKeyMixin
@@ -86,6 +99,8 @@ class Post(UUIDPrimaryKeyMixin, Base):
         ),
         # Phase 4: the sweeper's "PENDING for too long" scan stays tiny.
         Index("ix_posts_fanout_pending", "created_at", postgresql_where=text("fanout_status = 'PENDING'")),
+        # Phase 5: full-text search on live posts.
+        Index("ix_posts_search", "search_vector", postgresql_using="gin", postgresql_where=ALIVE),
     )
 
     author_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
@@ -101,6 +116,16 @@ class Post(UUIDPrimaryKeyMixin, Base):
         Enum(FanoutStatus, name="fanout_status"),
         default=FanoutStatus.PENDING,
         server_default=FanoutStatus.PENDING.value,
+    )
+    # Phase 5: FULL-TEXT SEARCH. A GENERATED column: PostgreSQL computes it from
+    # `content` on every insert/update (we never write it), and a GIN index
+    # makes "posts containing these words" an index lookup. The 'simple'
+    # configuration splits words and lower-cases them, without language-specific
+    # stemming ("running" stays "running"): ConnectHub posts are in many languages.
+    # The migration raises its STATISTICS target to 10,000 (see PHASE_5_SUMMARY.md:
+    # with the default, a rare word typed as a prefix took 3.9 s instead of 0.09 ms).
+    search_vector: Mapped[str] = mapped_column(
+        TSVECTOR, Computed("to_tsvector('simple', content)", persisted=True), deferred=True
     )
 
     @property
