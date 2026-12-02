@@ -29,8 +29,9 @@ from app.models.post import (
 )
 from app.models.rate_limit import RateLimitCounter
 from app.models.refresh_token import RefreshToken
+from app.models.report import Report, ReportReason, ReportResolution, ReportStatus, ReportTarget
 from app.models.timeline import Timeline
-from app.models.user import User
+from app.models.user import DisabledReason, User
 from app.models.user_settings import UserSettings
 
 __all__ = [
@@ -45,6 +46,7 @@ __all__ = [
     "ConversationMember",
     "CommentMention",
     "Device",
+    "DisabledReason",
     "FanoutStatus",
     "Follow",
     "Language",
@@ -64,6 +66,11 @@ __all__ = [
     "PushState",
     "RateLimitCounter",
     "RefreshToken",
+    "Report",
+    "ReportReason",
+    "ReportResolution",
+    "ReportStatus",
+    "ReportTarget",
     "Timeline",
     "User",
     "UserSettings",

@@ -39,6 +39,8 @@ from app.services import (
     ProfileService,
     SettingsService,
 )
+from app.services.account_service import AccountService, AdminAccountService, refuse_disabled
+from app.services.report_service import ModerationService, ReportService
 
 # "An AsyncSession, created by get_db()".
 DbSession = Annotated[AsyncSession, Depends(get_db)]
@@ -66,12 +68,21 @@ async def get_current_user(
     user = await UserRepository(db).get_by_id(user_id)
     if user is None:
         raise UnauthorizedError(INVALID_TOKEN_MESSAGE)
-    if not user.is_active:
-        raise ForbiddenError("This account is disabled.")
+    refuse_disabled(user, INVALID_TOKEN_MESSAGE)  # Phase 8: 403 ACCOUNT_SUSPENDED, or 401 while being deleted
     return user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+async def get_admin_user(user: CurrentUser) -> User:
+    """Phase 8: the /admin routes. 403 for everyone else (set admins with scripts/make_admin.py)."""
+    if not user.is_admin:
+        raise ForbiddenError("Moderators only.")
+    return user
+
+
+AdminUser = Annotated[User, Depends(get_admin_user)]
 
 
 async def get_installation_id(
@@ -150,3 +161,27 @@ PostServiceDep = Annotated[PostService, Depends(get_post_service)]
 CommentServiceDep = Annotated[CommentService, Depends(get_comment_service)]
 SettingsServiceDep = Annotated[SettingsService, Depends(get_settings_service)]
 DeviceServiceDep = Annotated[DeviceService, Depends(get_device_service)]
+
+
+# Phase 8: safety.
+async def get_report_service(db: DbSession, user: CurrentUser) -> ReportService:
+    return ReportService(db, user)
+
+
+async def get_moderation_service(db: DbSession, admin: AdminUser) -> ModerationService:
+    return ModerationService(db, admin)
+
+
+async def get_account_service(db: DbSession, user: CurrentUser) -> AccountService:
+    return AccountService(db, user)
+
+
+async def get_admin_account_service(db: DbSession, admin: AdminUser) -> AdminAccountService:
+    return AdminAccountService(db, admin)
+
+
+ReportServiceDep = Annotated[ReportService, Depends(get_report_service)]
+ModerationServiceDep = Annotated[ModerationService, Depends(get_moderation_service)]
+AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
+AdminAccountServiceDep = Annotated[AdminAccountService, Depends(get_admin_account_service)]
+

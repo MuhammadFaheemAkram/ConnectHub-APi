@@ -39,6 +39,7 @@ from sqlalchemy.dialects.postgresql import distinct_on, insert
 
 from app.core import clock
 from app.core.config import settings
+from app.core.metrics import count_push_results
 from app.core.push import PushMessage, PushResult, get_sender
 from app.domain.push_texts import push_text
 from app.models.hashtag_stats import REFRESH_SQL
@@ -383,6 +384,7 @@ async def push_notifications(ctx: dict, notification_ids: list[str], attempt: in
         messages, owner = await _build_messages(db, ready)
         sender = ctx.get("push") or get_sender()
         results: list[PushResult] = await sender.send(messages) if messages else []
+        count_push_results("notification", results)  # Phase 8: Prometheus
 
         dead_tokens = []
         outcome: dict[uuid.UUID, list[PushResult]] = {}

@@ -32,7 +32,7 @@ from datetime import timedelta
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import clock, queue
+from app.core import clock, content_limits, queue
 from app.core.config import settings
 from app.core.cursor import Cursor
 from app.core.db_errors import violated_constraint
@@ -157,6 +157,8 @@ class PostService:
             existing = await self.posts.find_by_client_id(self.viewer.id, data.client_id)
             if existing is not None:
                 return await self._replayed(existing), False
+        # Phase 8: counted after the replay check (a retried post isn't a new one).
+        await content_limits.check("post", self.viewer.id)
 
         post = Post(author_id=self.viewer.id, content=data.content, image_url=data.image_url, client_id=data.client_id)
         try:

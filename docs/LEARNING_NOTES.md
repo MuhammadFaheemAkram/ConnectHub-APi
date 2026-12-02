@@ -426,3 +426,61 @@ A frame written to a socket can vanish (a tunnel, a lift, a phone that froze the
 ### 55. The cost of sockets is frames, not connections
 
 Measured: 2,000 open sockets cost ~30 MB and nothing while idle. Sending is the cost: ~85 µs of CPU per frame per socket in Python. One message to 2,000 sockets kept one process busy for ~170 ms. Real chat sends a message to 2–4 devices, so the limit is frames per second per process, and you scale by adding processes behind the Redis manager.
+
+## Phase 8: Safety and Production
+
+### 56. One switch every query respects
+
+`disabled_at IS NULL` has been in every feed, search, profile, comment, notification, push and chat query since Phase 1. So suspending someone is ONE `UPDATE`: they vanish everywhere at once, and reinstating brings everything back, because nothing was deleted. Design hidden-state columns early. Adding them to 40 queries later is where bugs come from.
+
+### 57. Reports: deduplicate, check visibility, decide per target
+
+| Rule | Why |
+| --- | --- |
+| One OPEN report per reporter and target (partial unique index) | one angry person can't inflate a count |
+| Report only what you can see (the read path's checks) | reports can't probe for hidden content |
+| A decision closes every open report about the target | ten reports, one decision |
+| The reporter never learns the outcome's details | privacy; no arguing with moderators |
+
+### 58. Rate limits per account: two windows, fail open
+
+```text
+INCR limit:post:<user>:m:<minute number>    EXPIRE 60 NX      > 5   -> 429
+INCR limit:post:<user>:d:<day number>       EXPIRE 86400 NX   > 100 -> 429
+```
+
+The minute window stops floods; the day window stops a slow bot. INCR is atomic and shared by every replica. If Redis is down, ALLOW: a limit is protection, not correctness. Count AFTER the replay check, so a retry with the same clientId is never refused.
+
+### 59. Deleting an account without breaking everyone else
+
+`ON DELETE CASCADE` removes the rows but not their EFFECTS: other people's `like_count`, `followers_count` and "Maya and 3 others" groups would still count her. So: undo the effects in batches (lock the shared rows in id order, delete, subtract), then cascade. Each batch is a short transaction, the job can be re-run, and a sweeper re-enqueues lost jobs. Don't forget data outside PostgreSQL (object storage).
+
+### 60. Replicas behind a load balancer
+
+```text
+phone -> nginx (round robin, re-resolves `api` every 5 s) -> api-1 | api-2
+                                                                 \  /
+                                                     Redis (rooms, presence, limits, jobs)
+```
+
+WebSocket-only Socket.IO needs no sticky sessions: one connection stays on one replica for its whole life. Long-polling would need every request of a session on the same server. Restart replicas ONE AT A TIME: restarting both at once is an outage (measured).
+
+### 61. What a phone sees when a server stops
+
+| How the socket ends | Client reaction |
+| --- | --- |
+| transport closed (SIGTERM, crash, network) | reconnects by itself, with backoff |
+| server calls `disconnect(sid)` | stays disconnected (use it for "account suspended") |
+
+A send cut off mid-way loses only its ack. The app resends with the same clientMessageId, the server returns the saved message, and a duplicate `message:new` is dropped by seq.
+
+### 62. Connection pool overflow churn
+
+With `pool_size=10, max_overflow=10`, connections 11 to 20 are opened for one request and closed when returned. Under steady load that's a new PostgreSQL process (a fork) plus asyncpg type lookups for every request above 10. Measured: 283 new connections in 36 s. Size the pool for the normal concurrency and keep overflow for bursts. `pg_stat_database.sessions` and `pg_stat_statements` show it.
+
+### 63. Load testing honestly
+
+1. Find the knee: throughput stops growing, latency starts growing.
+2. Find WHICH resource saturated (CPU per container, pool waits, `pg_stat_statements`, py-spy).
+3. Make sure it isn't the load generator or the host (here: a Mac at load average 70 starved the whole VM).
+4. Drain background work (the job queue) between runs, or runs overlap.

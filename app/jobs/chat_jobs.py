@@ -24,6 +24,7 @@ import uuid
 from sqlalchemy import and_, func, select, update
 
 from app.core.config import settings
+from app.core.metrics import count_push_results
 from app.core.push import PushMessage, get_sender
 from app.domain.push_texts import snippet
 from app.jobs.notification_jobs import _eligible
@@ -83,6 +84,7 @@ async def chat_push_fallback(ctx: dict, message_id: str, attempt: int = 1) -> st
 
         sender_service = ctx.get("push") or get_sender()
         results = await sender_service.send(messages) if messages else []
+        count_push_results("chat", results)  # Phase 8: Prometheus
         pushed_members = set()
         retry = False
         dead = []

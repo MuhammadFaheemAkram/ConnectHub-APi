@@ -147,6 +147,31 @@ class Settings(BaseSettings):
     # this long is pushed anyway (the socket may have died without anyone knowing).
     chat_ack_timeout_seconds: int = Field(default=5, ge=1)
 
+    # --- Safety and production (Phase 8) -----------------------------------
+    # Per-ACCOUNT limits on content, in Redis (app/core/content_limits.py).
+    # Off in most tests (a test makes 20 posts in one frozen minute); the
+    # limit tests switch it on.
+    content_limits_enabled: bool = True
+    limit_posts_per_minute: int = Field(default=5, ge=1)
+    limit_posts_per_day: int = Field(default=100, ge=1)
+    limit_comments_per_minute: int = Field(default=20, ge=1)
+    limit_comments_per_day: int = Field(default=500, ge=1)
+    limit_messages_per_minute: int = Field(default=30, ge=1)
+    limit_messages_per_day: int = Field(default=2000, ge=1)
+    limit_follows_per_minute: int = Field(default=30, ge=1)
+    limit_follows_per_day: int = Field(default=400, ge=1)
+    limit_reports_per_minute: int = Field(default=10, ge=1)
+    limit_reports_per_day: int = Field(default=50, ge=1)
+    # Account deletion: rows removed per transaction (short locks, see app/jobs/account_jobs.py).
+    deletion_batch_size: int = Field(default=1000, ge=1)
+    # Prometheus. METRICS_TOKEN set = GET /metrics needs "Authorization: Bearer <token>".
+    metrics_token: str | None = None
+    # The worker has no HTTP server: it serves its own metrics on this port (unset = none).
+    worker_metrics_port: int | None = None
+    # Read by docker-compose.yml only (the Compose database's password). Declared
+    # here because .env is shared and unknown keys are refused.
+    postgres_password: str | None = None
+
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"
     log_json: bool = False

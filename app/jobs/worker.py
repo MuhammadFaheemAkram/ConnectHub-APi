@@ -26,6 +26,7 @@ from app.core.logging import setup_logging
 from app.core.queue import redis_settings
 from app.core.push import get_sender
 from app.jobs.feed_jobs import backfill_follow, fanout_post, prune_author, sweep_pending_fanouts, trim_timelines
+from app.jobs.account_jobs import delete_account, sweep_deletions
 from app.jobs.chat_jobs import chat_push_fallback
 from app.jobs.media_jobs import cleanup_media, process_media
 from app.jobs.notification_jobs import (
@@ -47,6 +48,12 @@ async def startup(ctx: dict) -> None:
     # Phase 5: the push sender (FCM or log), created once: initializing the
     # Firebase app reads the service-account key and sets up its HTTP client.
     ctx["push"] = get_sender()
+    # Phase 8: the worker has no web server, so prometheus_client runs a tiny
+    # one (a thread) for Prometheus to scrape: push results, by kind and result.
+    if settings.worker_metrics_port:
+        from prometheus_client import start_http_server
+
+        start_http_server(settings.worker_metrics_port)
 
 
 async def shutdown(ctx: dict) -> None:
@@ -66,6 +73,7 @@ class WorkerSettings:
         push_notifications,
         process_media,
         chat_push_fallback,
+        delete_account,  # Phase 8
     ]
     cron_jobs = [
         cron(sweep_pending_fanouts, second={0, 10, 20, 30, 40, 50}, run_at_startup=True),
@@ -75,6 +83,7 @@ class WorkerSettings:
         cron(prune_stale_devices, hour=4, minute=7, second=0),  # nightly, UTC
         cron(refresh_hashtag_stats, minute={1, 11, 21, 31, 41, 51}, second=30, run_at_startup=True),
         cron(cleanup_media, minute=17, second=0),  # hourly
+        cron(sweep_deletions, minute={3, 8, 13, 18, 23, 28, 33, 38, 43, 48, 53, 58}, second=40),  # Phase 8
     ]
     on_startup = startup
     on_shutdown = shutdown

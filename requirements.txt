@@ -3,7 +3,7 @@
 # The same stack as Momentum (async). New tools arrive with the phase that needs them:
 #   Phase 4  redis, arq (below)  Phase 5  firebase-admin (below)
 #   Phase 6  boto3, Pillow (below)  Phase 7  python-socketio (below)
-#   Phase 8  prometheus-client
+#   Phase 8  prometheus-client (below)
 # On your machine install the dev set instead:  pip install -r requirements-dev.txt
 # ---------------------------------------------------------------------------
 
@@ -57,3 +57,6 @@ pillow==13.0.0
 # Socket.IO clients (socket.io-client-java, Socket.IO-Client-Swift).
 python-socketio==5.18.1
 
+# Phase 8: Prometheus metrics (GET /metrics on the API, a small HTTP server
+# in the worker). The official client: counters, histograms, gauges.
+prometheus-client==0.26.0

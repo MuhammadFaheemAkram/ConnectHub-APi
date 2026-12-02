@@ -10,14 +10,25 @@ Your own account (under /api/v1):
     GET    /me/mutes                      people you muted     (?cursor=&limit=)
     GET    /me/suggestions                "people you may know"
     GET    /me/bookmarks                  your saved posts, most recently saved first (Phase 3)
+    POST   /me/deletion {password}        delete your account and everything in it (Phase 8): 202
 """
 
 import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Query, status
+from pydantic import Field
 
-from app.api.deps import CurrentUser, DeviceServiceDep, GraphServiceDep, PageQuery, PostServiceDep, ProfileServiceDep
+from app.api.deps import (
+    AccountServiceDep,
+    CurrentUser,
+    DeviceServiceDep,
+    GraphServiceDep,
+    PageQuery,
+    PostServiceDep,
+    ProfileServiceDep,
+)
+from app.schemas.common import CamelModel
 from app.schemas import (
     DeviceRegister,
     DeviceResponse,
@@ -96,4 +107,24 @@ async def suggestions(service: GraphServiceDep, limit: Annotated[int, Query(ge=1
 async def my_bookmarks(page: PageQuery, service: PostServiceDep):
     """Saved posts, most recently saved first. Deleted posts drop out."""
     return await service.my_bookmarks(page.cursor, page.limit)
+
+
+class DeletionRequest(CamelModel):
+    password: str = Field(min_length=1, max_length=128, description="Your password, again (a stolen phone or token isn't enough).")
+
+
+@router.post("/deletion", status_code=status.HTTP_202_ACCEPTED)
+async def delete_my_account(body: DeletionRequest, service: AccountServiceDep):
+    """
+    Deletes your account: from now on nobody sees you, your posts, comments,
+    likes or chats, and you are logged out on every device. The data itself
+    is removed by a background job within moments (202 Accepted).
+
+    Removed: profile, posts (with their images), comments, likes, bookmarks,
+    follows (counters fixed), blocks, mutes, notifications, chats, devices,
+    sessions, settings, uploads. Your @handle becomes free again.
+
+    **401** wrong password. This can't be undone.
+    """
+    await service.request_deletion(body.password)
 

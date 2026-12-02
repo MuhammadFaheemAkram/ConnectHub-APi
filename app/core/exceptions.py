@@ -81,6 +81,16 @@ class ForbiddenError(AppError):
     code = "FORBIDDEN"
 
 
+class AccountSuspendedError(ForbiddenError):
+    """
+    Phase 8: a moderator suspended this account. Its own code, so the apps can
+    show "Your account has been suspended" and go back to the login screen
+    (instead of a generic "forbidden").
+    """
+
+    code = "ACCOUNT_SUSPENDED"
+
+
 class BusinessRuleError(AppError):
     """422: well-formed JSON that breaks a rule needing the database to check."""
 

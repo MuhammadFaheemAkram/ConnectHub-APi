@@ -23,7 +23,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import clock
+from app.core import clock, content_limits
 from app.core.cursor import Cursor
 from app.core.db_errors import violated_constraint
 from app.core.exceptions import BlockedError, BusinessRuleError, NotFoundError
@@ -119,21 +119,37 @@ class ChatService:
         _, _, theirs = await self._membership(conversation_id)
         return theirs.user_id
 
+    async def _hidden(self, other_id: uuid.UUID) -> bool:
+        """A chat disappears when either person blocked the other, or the other account is disabled (Phase 8)."""
+        other = await self.db.get(User, other_id)
+        if other is None or not other.is_active:
+            return True
+        return await self.graph.blocked_either_way(self.viewer_id, other_id)
+
     async def get(self, conversation_id: uuid.UUID) -> ConversationResponse:
         conversation, mine, theirs = await self._membership(conversation_id)
-        if await self.graph.blocked_either_way(self.viewer_id, theirs.user_id):
+        if await self._hidden(theirs.user_id):
             raise NotFoundError(CONVERSATION_NOT_FOUND)
         page = await self._responses([conversation_id])
         return page[0]
 
     async def conversations(self, cursor: Cursor | None, limit: int) -> Page[ConversationResponse]:
-        """My chats, most recent activity first; chats with someone blocked (either way) are hidden."""
+        """
+        My chats, most recent activity first. Hidden: chats with someone
+        blocked (either way), and with disabled accounts (Phase 8: suspended,
+        or being deleted).
+        """
         other = ConversationMember.__table__.alias("other")
         statement = (
             select(Conversation.id, Conversation.last_activity_at)
             .join(ConversationMember, ConversationMember.conversation_id == Conversation.id)
             .join(other, and_(other.c.conversation_id == Conversation.id, other.c.user_id != self.viewer_id))
-            .where(ConversationMember.user_id == self.viewer_id, not_blocked_either_way(self.viewer_id, other.c.user_id))
+            .join(User, User.id == other.c.user_id)
+            .where(
+                ConversationMember.user_id == self.viewer_id,
+                User.disabled_at.is_(None),
+                not_blocked_either_way(self.viewer_id, other.c.user_id),
+            )
             .order_by(Conversation.last_activity_at.desc(), Conversation.id.desc())
             .limit(limit + 1)
         )
@@ -197,12 +213,24 @@ class ChatService:
         return responses
 
     async def unread_conversations(self) -> int:
-        """How many chats have something I haven't read (the Chats badge)."""
+        """
+        How many chats have something I haven't read (the Chats badge).
+        Only chats the list shows (Phase 8 fix: a hidden chat with a blocked
+        or disabled person no longer keeps the badge up forever).
+        """
+        other = ConversationMember.__table__.alias("other")
         statement = (
             select(func.count())
             .select_from(ConversationMember)
             .join(Conversation, Conversation.id == ConversationMember.conversation_id)
-            .where(ConversationMember.user_id == self.viewer_id, Conversation.last_seq > ConversationMember.last_read_seq)
+            .join(other, and_(other.c.conversation_id == Conversation.id, other.c.user_id != self.viewer_id))
+            .join(User, User.id == other.c.user_id)
+            .where(
+                ConversationMember.user_id == self.viewer_id,
+                Conversation.last_seq > ConversationMember.last_read_seq,
+                User.disabled_at.is_(None),
+                not_blocked_either_way(self.viewer_id, other.c.user_id),
+            )
         )
         return await self.db.scalar(statement)
 
@@ -229,7 +257,9 @@ class ChatService:
         existing = await self._by_client_id(client_message_id)
         if existing is not None:
             return Sent(message=existing, created=False, recipient_ids=[recipient_id])
-        if await self.graph.blocked_either_way(self.viewer_id, recipient_id):
+        # Phase 8: counted AFTER the resend check (a retry is not a new message).
+        await content_limits.check("message", self.viewer_id)
+        if await self._hidden(recipient_id):
             raise BlockedError("You can't send messages in this conversation.")
 
         # THE LOCK: two messages sent at the same moment must not both read

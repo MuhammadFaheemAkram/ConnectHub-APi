@@ -1,0 +1,20 @@
+# Prometheus (Phase 8): what to scrape, every 15 s.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # Every API replica, found through Docker's DNS (one A record per replica).
+  # Scraped one by one: each reports its own sockets and requests.
+  - job_name: api
+    dns_sd_configs:
+      - names: [api]
+        type: A
+        port: 8006
+        refresh_interval: 15s
+    authorization:
+      credentials_file: /etc/prometheus/metrics_token
+
+  # The worker's own small metrics server (push results).
+  - job_name: worker
+    static_configs:
+      - targets: ["worker:9100"]

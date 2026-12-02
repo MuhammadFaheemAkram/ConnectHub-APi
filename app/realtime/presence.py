@@ -72,6 +72,16 @@ async def refresh(sids: list[str]) -> None:
         logger.warning("Presence: refresh failed (%s)", type(error).__name__)
 
 
+async def sids_of(user_id: uuid.UUID) -> list[str]:
+    """Phase 8: every socket id of a person, on any process (to disconnect a suspended account)."""
+    try:
+        raw_sids = await get_redis().smembers(_user_key(user_id))
+    except (RedisError, OSError) as error:
+        logger.warning("Presence: lookup failed (%s)", type(error).__name__)
+        return []
+    return [raw.decode() if isinstance(raw, bytes) else raw for raw in raw_sids]
+
+
 async def is_online(user_id: uuid.UUID) -> bool:
     try:
         redis = get_redis()

@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import clock
 from app.core.config import settings
 from app.core.db_errors import violated_constraint
-from app.core.exceptions import EmailTakenError, ForbiddenError, UnauthorizedError
+from app.core.exceptions import EmailTakenError, UnauthorizedError
 from app.core.rate_limit import RateLimiter, login_limits, register_limit
 from app.core.security import (
     create_access_token,
@@ -41,6 +41,7 @@ from app.domain.handles import base_handle, handle_candidates
 from app.models import RefreshToken, User, UserSettings
 from app.repositories import DeviceRepository, RefreshTokenRepository, UserRepository
 from app.schemas import TokenResponse, UserRegister
+from app.services.account_service import refuse_disabled
 
 # The SAME message for "no such email" and "wrong password".
 INVALID_LOGIN_MESSAGE = "Incorrect email or password."
@@ -137,12 +138,15 @@ class AuthService:
             raise UnauthorizedError(INVALID_LOGIN_MESSAGE)
         if not await verify_password(password, user.hashed_password):
             raise UnauthorizedError(INVALID_LOGIN_MESSAGE)
+        # Phase 8 (found by the live check): a suspended account used to get
+        # tokens here and a 403 on every request after. Refuse at the door,
+        # with the reason, AFTER the password check (so the reason is only
+        # shown to the account's owner).
+        refuse_disabled(user, INVALID_LOGIN_MESSAGE)
 
         if installation_id is not None:
             await self._take_over_installation(installation_id, user)
 
-        # A disabled user may still log in, but every protected endpoint
-        # answers 403 (get_current_user), and refresh answers 403 too.
         response, _ = await self._issue_tokens(user, family_id=uuid.uuid4(), installation_id=installation_id)
         await self.db.commit()
         return response
@@ -186,8 +190,7 @@ class AuthService:
         user = await self.users.get_by_id(stored.user_id)
         if user is None:
             raise UnauthorizedError(INVALID_REFRESH_MESSAGE)
-        if not user.is_active:
-            raise ForbiddenError("This account is disabled.")
+        refuse_disabled(user, INVALID_REFRESH_MESSAGE)
 
         response, new_row = await self._issue_tokens(user, family_id=stored.family_id, installation_id=stored.installation_id)
         stored.revoked_at = now

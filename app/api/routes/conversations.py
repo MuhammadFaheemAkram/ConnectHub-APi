@@ -23,6 +23,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 
+from app.core.metrics import CHAT_MESSAGES
 from app.api.deps import CurrentUser, DbSession, PageQuery
 from app.realtime.delivery import announce_receipt, deliver
 from app.schemas import Page
@@ -86,6 +87,8 @@ async def send_message(conversation_id: uuid.UUID, body: SendMessage, service: C
     returns the stored message (still 201: from the phone's side the send succeeded).
     """
     sent = await service.send(conversation_id, body.client_message_id, body.text)
+    if sent.created:
+        CHAT_MESSAGES.labels("rest").inc()
     answer = message_response(sent.message, service.viewer_id)
     await deliver(sent)
     return answer

@@ -35,6 +35,10 @@ settings.redis_url = "redis://localhost:6379/12"
 settings.push_provider = "log"
 # Phase 7: one process in the tests: Socket.IO keeps its rooms in memory (no Redis manager).
 settings.socket_redis_enabled = False
+# Phase 8: content limits off (tests post 20 times in one frozen minute);
+# tests/test_limits.py switches them on with the `content_limits` fixture.
+settings.content_limits_enabled = False
+settings.metrics_token = None
 
 import app.core.clock as clock_module  # noqa: E402
 import app.core.queue as queue_module  # noqa: E402
@@ -114,7 +118,7 @@ async def clean_tables():
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, follows, blocks, mutes, posts, post_likes, "
                 "bookmarks, comments, post_mentions, comment_mentions, post_hashtags, timelines, activities, notifications, "
-                "notification_actors, media, conversations, conversation_members, messages, rate_limit_counters CASCADE"
+                "notification_actors, media, conversations, conversation_members, messages, reports, rate_limit_counters CASCADE"
             )
         )
 
@@ -156,7 +160,7 @@ class RecordedJobs:
 
     async def run_all(self, ctx_extra: dict | None = None) -> None:
         """Run every recorded job (and any they enqueue) against the TEST database, oldest first."""
-        from app.jobs import chat_jobs, feed_jobs, media_jobs, notification_jobs
+        from app.jobs import account_jobs, chat_jobs, feed_jobs, media_jobs, notification_jobs
 
         ctx = {"sessions": TestSessionLocal, "redis": self}
         if ctx_extra:
@@ -164,7 +168,7 @@ class RecordedJobs:
         while self.jobs:
             function, args = self.jobs.pop(0)
             module = notification_jobs
-            for candidate in (feed_jobs, media_jobs, chat_jobs):
+            for candidate in (feed_jobs, media_jobs, chat_jobs, account_jobs):
                 if hasattr(candidate, function):
                     module = candidate
             await getattr(module, function)(ctx, *args)

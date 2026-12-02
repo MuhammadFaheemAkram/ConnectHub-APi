@@ -1,0 +1,180 @@
+# ---------------------------------------------------------------------------
+# ConnectHub: everything in containers (Phase 8), run for real on Colima.
+#
+#     colima start --cpu 4 --memory 6       (once per boot: the Linux VM)
+#     docker compose up --build -d          (build the image, start everything)
+#     docker compose ps                     (all healthy?)
+#     docker compose logs -f api worker
+#     docker compose down                   (stop; data stays in the volumes)
+#
+#   proxy          nginx on :8086 -> the API replicas (HTTP and Socket.IO)
+#   api   x2       Uvicorn, ONE process each, no published port (only via the proxy)
+#   worker         arq: notifications, pushes, media, chat push fallback, deletions
+#   migrate        `alembic upgrade head` once, then exits
+#   storage-setup  creates the bucket + policy once, then exits
+#   db             PostgreSQL 18 (127.0.0.1:5442 for psql and the load test's seeding)
+#   redis          Redis 8: jobs, presence, Socket.IO between replicas, rate limits
+#   storage        RustFS (S3) on :9010 (console :9011): uploads and images
+#   prometheus     :9090, scrapes every replica and the worker
+#
+# Ports differ from the development setup (8006, 9000, 5432) so both can run
+# side by side.
+#
+# Values in ${...} come from .env (never committed): JWT_SECRET_KEY,
+# POSTGRES_PASSWORD, S3_ACCESS_KEY, S3_SECRET_KEY, METRICS_TOKEN,
+# DEMO_USER_PASSWORD. The containers get ONLY the variables listed here.
+#
+# CONNECTION BUDGET (PostgreSQL allows 100 by default):
+#   api     2 replicas x (20 pool + 10 overflow) = 60
+#   worker  1 process  x 20 (= its 20 jobs)        = 20
+#   migrate, seeding, psql                         = a few      -> ~85
+# ---------------------------------------------------------------------------
+
+x-app: &app
+  image: connecthub-api:local
+  pull_policy: never
+  environment: &app-env
+    DATABASE_URL: postgresql+asyncpg://connecthub_api_user:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/connecthub_db
+    REDIS_URL: redis://redis:6379/0
+    JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
+    DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
+    METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN in .env}
+    S3_ENDPOINT_URL: http://storage:9000
+    S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+    S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+    MEDIA_PUBLIC_BASE_URL: http://localhost:9010
+    # log = pushes are only logged. For real FCM: COMPOSE_PUSH_PROVIDER=fcm
+    # (the worker mounts ./secrets read-only; see FIREBASE_CREDENTIALS_FILE).
+    PUSH_PROVIDER: ${COMPOSE_PUSH_PROVIDER:-log}
+    FIREBASE_CREDENTIALS_FILE: secrets/firebase-service-account.json
+    LOG_JSON: "true"
+
+services:
+  db:
+    image: postgres:18
+    # pg_stat_statements: total time per query shape, the first thing to look
+    # at when the database is busy (it found the hot spot in the load test).
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=top"]
+    environment:
+      POSTGRES_USER: connecthub_api_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: connecthub_db
+    ports: ["127.0.0.1:5442:5432"]   # this Mac only
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U connecthub_api_user -d connecthub_db"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  storage:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY}
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports: ["9010:9000", "9011:9001"]
+    volumes:
+      - storage-data:/data
+
+  migrate:
+    <<: *app
+    build: .    # only here: with `build` on every service, Compose builds the same image in parallel
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  storage-setup:
+    <<: *app
+    # RustFS has no health check command in its image: retry until it answers.
+    command: ["sh", "-c", "for i in $$(seq 1 30); do python -m scripts.setup_storage && exit 0; sleep 1; done; exit 1"]
+    depends_on:
+      storage:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+
+  api:
+    <<: *app
+    deploy:
+      replicas: 2
+    environment:
+      <<: *app-env
+      # Measured in Phase 8 (docs/PHASE_8_SUMMARY.md): with 10 + 10 overflow,
+      # every connection above 10 was opened for ONE request and closed right
+      # after (283 new connections in 36 s: each a Postgres process fork plus
+      # asyncpg's type lookups). With 20 + 0, requests queued behind slow
+      # holders under overload (10 s timeouts). 20 kept open + 10 for bursts.
+      DB_POOL_SIZE: "20"
+      DB_MAX_OVERFLOW: "10"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      storage-setup:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8006/ready', timeout=3)"]
+      interval: 5s
+      retries: 12
+    stop_grace_period: 20s   # > --timeout-graceful-shutdown 10
+
+  worker:
+    <<: *app
+    command: ["arq", "app.jobs.worker.WorkerSettings"]
+    environment:
+      <<: *app-env
+      DB_POOL_SIZE: "20"      # = WORKER_MAX_JOBS (20 jobs at once): never waits, never churns
+      DB_MAX_OVERFLOW: "0"
+      WORKER_METRICS_PORT: "9100"
+    volumes:
+      - ./secrets:/app/secrets:ro   # the Firebase key, only if COMPOSE_PUSH_PROVIDER=fcm
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    # SIGTERM -> no new jobs; running ones get WORKER_SHUTDOWN_WAIT_SECONDS, then cancelled.
+    stop_grace_period: 40s
+
+  proxy:
+    image: nginx:1.28-alpine
+    ports: ["8086:80"]
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports: ["9090:9090"]
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    configs:
+      - source: metrics_token
+        target: /etc/prometheus/metrics_token
+    depends_on: [api, worker]
+
+configs:
+  metrics_token:
+    content: ${METRICS_TOKEN}
+
+volumes:
+  db-data:
+  redis-data:
+  storage-data:
+  prometheus-data:

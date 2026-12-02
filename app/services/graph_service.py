@@ -24,7 +24,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import queue
+from app.core import content_limits, queue
 from app.core.config import settings
 from app.core.cursor import Cursor, DEFAULT_PAGE_SIZE
 from app.core.exceptions import BlockedError, BusinessRuleError, NotFoundError
@@ -62,6 +62,9 @@ class GraphService:
         if target_id == self.viewer.id:
             raise BusinessRuleError("You can't follow yourself.")
         target = await self.profiles.visible_user(target_id)
+        # Phase 8: every follow request counts (also a repeated PUT): follow /
+        # unfollow churn is exactly the spam this limit is for.
+        await content_limits.check("follow", self.viewer.id)
 
         await self.graph.lock_users(self.viewer.id, target.id)
         # Re-check the blocks now that we hold the locks (see the docstring).

@@ -21,8 +21,8 @@ This is the fifth backend in the learning path:
 | 4 | The feed at scale, **measured on 50,000 users / 2M posts**: fan-out on read vs write vs hybrid (all built, equivalence-tested); **adaptive fan-out on read** kept; timelines + arq jobs available; the generic-plan flip; hot-row like counters; "N new posts" | ✅ Done ([summary](docs/PHASE_4_SUMMARY.md)) |
 | 5 | Notifications: an **activity outbox**, grouped Activity ("Maya and 12 others"), **FCM push** (firebase-admin) with coalescing, retries and dead-token cleanup; search: **KNN trigram** people, full-text posts (statistics fix: 3.6 s → 2.5 ms), hashtags from a **materialized view** | ✅ Done ([summary](docs/PHASE_5_SUMMARY.md)) |
 | 6 | Media uploads: **presigned POST** straight to S3-compatible storage (**RustFS**; MinIO no longer publishes images), size/type enforced by the storage, a worker that **decodes, rotates, strips EXIF/GPS** and makes variants, attach to posts and avatars, cleanup | ✅ Done ([summary](docs/PHASE_6_SUMMARY.md)) |
-| 7 | Real-time chat with **Socket.IO**: per-chat **sequence under a row lock**, `clientMessageId` exactly-once, **presence** in Redis, socket when online and **FCM when not** (plus a push if the phone doesn't confirm in 5 s), receipts, typing, mute; **two processes over Redis**; 2,000 sockets load-tested | ✅ Done, in review ([summary](docs/PHASE_7_SUMMARY.md)) |
-| 8 | Safety and production | Planned |
+| 7 | Real-time chat with **Socket.IO**: per-chat **sequence under a row lock**, `clientMessageId` exactly-once, **presence** in Redis, socket when online and **FCM when not** (plus a push if the phone doesn't confirm in 5 s), receipts, typing, mute; **two processes over Redis**; 2,000 sockets load-tested | ✅ Done ([summary](docs/PHASE_7_SUMMARY.md)) |
+| 8 | Safety and production: **reports** + moderation queue (suspend / reinstate), per-account **content limits** in Redis, **account deletion** that keeps everyone's counters right, **Prometheus**, **Docker Compose** with 2 API replicas behind nginx; mixed load test + rolling restart (0 errors, 0 lost messages) | ✅ Done, in review ([summary](docs/PHASE_8_SUMMARY.md)) |
 | 9–12 | Android 8A/8B, then iOS 8A/8B, on each app's `feature/api-binding` branch | Planned |
 
 The full plan, with the reasons for each decision: [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -32,7 +32,7 @@ Concepts explained: [docs/LEARNING_NOTES.md](docs/LEARNING_NOTES.md).
 
 The same as Momentum: FastAPI (`async def`), SQLAlchemy 2 `AsyncSession` + asyncpg, async Alembic, Pydantic v2 (camelCase JSON), pytest + pytest-asyncio + `httpx.AsyncClient`, Argon2id, JWT + rotating refresh tokens. Python 3.15, PostgreSQL 18 (Postgres.app). Port **8006**.
 
-Phase 4 added Redis + arq, Phase 5 firebase-admin, Phase 6 boto3 + Pillow (and RustFS in Docker), Phase 7 python-socketio; Phase 8 adds Prometheus.
+Phase 4 added Redis + arq, Phase 5 firebase-admin, Phase 6 boto3 + Pillow (and RustFS in Docker), Phase 7 python-socketio, Phase 8 prometheus-client (+ Docker Compose, nginx, Prometheus).
 
 ## Project Structure
 
@@ -51,6 +51,8 @@ connecthub-api/
 │   │   ├── redis.py, queue.py  ← Redis client and best-effort enqueue (Phase 4)
 │   │   ├── push.py             ← FCM / log senders, what each FCM answer means (Phase 5)
 │   │   ├── storage.py          ← S3 storage: presigned POST, public URLs (Phase 6)
+│   │   ├── content_limits.py   ← per-account limits in Redis: minute + day, fail-open (Phase 8)
+│   │   ├── metrics.py          ← Prometheus counters, histograms, live gauges (Phase 8)
 │   │   └── exceptions.py, logging.py, middleware.py   ← one error shape, request ids
 │   ├── realtime/               ← Phase 7: server.py (Socket.IO events), presence.py, emitter.py, delivery.py
 │   ├── domain/
@@ -58,14 +60,14 @@ connecthub-api/
 │   │   ├── text_entities.py    ← @mentions and #hashtags in text (Phase 3)
 │   │   ├── push_texts.py       ← push texts in en/es/fr/de (Phase 5)
 │   │   └── images.py           ← validate, rotate, strip EXIF, resize (Phase 6)
-│   ├── models/                 ← users (+ counters), refresh_tokens (+ installation_id), user_settings, devices, graph (follows, blocks, mutes), post (posts + fanout_status, likes, bookmarks, comments, mentions, hashtags), timeline (Phase 4), notification (activities, notifications, actors) + hashtag_stats view (Phase 5), media (Phase 6), chat (conversations, members, messages; Phase 7), rate_limit_counters
+│   ├── models/                 ← users (+ counters), refresh_tokens (+ installation_id), user_settings, devices, graph (follows, blocks, mutes), post (posts + fanout_status, likes, bookmarks, comments, mentions, hashtags), timeline (Phase 4), notification (activities, notifications, actors) + hashtag_stats view (Phase 5), media (Phase 6), chat (conversations, members, messages; Phase 7), report (Phase 8), rate_limit_counters
 │   ├── schemas/                ← JSON shapes; MeResponse (with email) vs ProfileResponse (without)
 │   ├── repositories/           ← queries; devices use INSERT ... ON CONFLICT DO UPDATE; graph_repository.py = locks, counters, pages, flags, suggestions; post_repository.py = feeds, batched flags and mentions; feed_repository.py = per-author LATERAL, hybrid timelines (Phase 4)
-│   ├── services/               ← auth (handle race, session ↔ device), profiles (visible_user: the block rule), graph, posts, comments, activity_log, notifications, search, media, chat, counter_check, settings, devices
-│   ├── jobs/                   ← worker.py (arq); feed_jobs.py (Phase 4); notification_jobs.py (Phase 5); media_jobs.py (Phase 6); chat_jobs.py (Phase 7)
+│   ├── services/               ← auth (handle race, session ↔ device), profiles (visible_user: the block rule), graph, posts, comments, activity_log, notifications, search, media, chat, reports + moderation, accounts (suspend, delete), counter_check, settings, devices
+│   ├── jobs/                   ← worker.py (arq); feed_jobs.py (Phase 4); notification_jobs.py (Phase 5); media_jobs.py (Phase 6); chat_jobs.py (Phase 7); account_jobs.py (Phase 8: deletion)
 │   └── api/
 │       ├── deps.py             ← current user, X-Installation-ID, services
-│       └── routes/             ← auth, me (+ blocks, mutes, suggestions, bookmarks), users (+ follow, lists, posts, block, mute), posts (+ likes, bookmarks, comments), feed (+ hashtags), notifications, search, media, conversations, settings, health
+│       └── routes/             ← auth, me (+ blocks, mutes, suggestions, bookmarks), users (+ follow, lists, posts, block, mute), posts (+ likes, bookmarks, comments), feed (+ hashtags), notifications, search, media, conversations, reports, admin, settings, health (+ /metrics)
 ├── alembic/                    ← migrations (async template)
 ├── scripts/
 │   ├── seed_demo_data.py       ← the people from both apps' fake data + a follow graph + their posts
@@ -78,8 +80,11 @@ connecthub-api/
 │   ├── setup_storage.py        ← the media bucket and its policy (+ the RustFS Docker command)
 │   ├── chat_bot.py             ← a seeded person who answers chats (one-phone demos) (Phase 7)
 │   ├── check_cluster.py        ← chat between two server processes over Redis (Phase 7)
-│   └── load_sockets.py         ← N open sockets, message latency, server memory (Phase 7)
-├── tests/                      ← 269 tests (chat ones use real Socket.IO clients)
+│   ├── load_sockets.py         ← N open sockets, message latency, server memory (Phase 7)
+│   ├── load_mixed.py           ← the mixed load test against Docker Compose (+ a rolling restart) (Phase 8)
+│   └── make_admin.py           ← grant / revoke moderator rights (Phase 8)
+├── tests/                      ← 287 tests (chat ones use real Socket.IO clients)
+├── Dockerfile, docker-compose.yml, deploy/   ← the production-like stack (Phase 8)
 └── docs/                       ← ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
 ```
 
@@ -101,6 +106,8 @@ alembic upgrade head
 python -m scripts.seed_demo_data
 fastapi dev app/main.py --port 8006
 ```
+
+Phase 8 adds three `.env` values: `POSTGRES_PASSWORD` (the Docker Compose database), `METRICS_TOKEN` (`GET /metrics` then needs `Authorization: Bearer <token>`; Prometheus in Compose sends it), and optionally `COMPOSE_PUSH_PROVIDER=fcm` for real pushes from the Compose worker.
 
 Swagger: http://127.0.0.1:8006/docs. Log in with `demo@connecthub.app` (or any seeded email: maya, omar, nadia, alex, ada, grace, alan, katherine, linus `@connecthub.app`) and the `DEMO_USER_PASSWORD` from `.env`.
 
@@ -130,6 +137,14 @@ python -m scripts.chat_bot                   # maya answers your messages (--ema
 # two processes: uvicorn app.main:app --port 8006 & uvicorn app.main:app --port 8007 &
 python -m scripts.check_cluster              # demo on 8006 <-> maya on 8007, through Redis
 ulimit -n 10240; python -m scripts.load_sockets --sockets 2000 --messages 30
+
+# Phase 8: moderation and the production-like stack
+python -m scripts.make_admin demo@connecthub.app   # then /admin/* in Swagger (--revoke to undo)
+docker compose up --build -d                 # proxy :8086, Prometheus :9090, RustFS :9010, db 127.0.0.1:5442
+docker compose ps                            # everything healthy?
+# the mixed load test (DB = the Compose database, POSTGRES_PASSWORD from .env):
+python -m scripts.load_mixed --db-url postgresql+asyncpg://connecthub_api_user:<POSTGRES_PASSWORD>@127.0.0.1:5442/connecthub_db --users 50 --duration 30 [--restart-at 12]
+docker compose down                          # stop (data stays in the volumes)
 
 # Phase 4: the scale benchmarks (BENCH_DATABASE_URL in .env; CHECKPOINT needs
 # GRANT pg_checkpoint TO connecthub_api_user, run once as a superuser)
@@ -174,6 +189,15 @@ The Android analogy is the same as before: routes ≈ Retrofit interface, servic
 | One session per installation | Someone else logging in on the same phone ends the previous person's session and removes their device |
 | Dates as ISO-8601 UTC with `Z` | Each phone formats them in its own time zone |
 | Theme not in `/settings` | It's per device; language and push preferences are per account |
+
+## Reading Order for Phase 8
+
+1. `app/services/account_service.py`: one switch (`disabled_at`) for suspension and deletion; `refuse_disabled`.
+2. `app/services/report_service.py` and `app/api/routes/admin.py`.
+3. `app/jobs/account_jobs.py`: deleting without breaking other people's counters.
+4. `app/core/content_limits.py`, then `app/core/metrics.py` and `/metrics` in `app/api/routes/health.py`.
+5. `Dockerfile`, `docker-compose.yml`, `deploy/nginx.conf`, `deploy/prometheus.yml`.
+6. `tests/test_safety.py`, `scripts/load_mixed.py`, `docs/PHASE_8_SUMMARY.md`.
 
 ## Reading Order for Phase 7
 

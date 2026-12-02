@@ -18,7 +18,7 @@ import uuid
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import clock
+from app.core import clock, content_limits
 from app.core.cursor import Cursor
 from app.core.db_errors import violated_constraint
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
@@ -80,6 +80,7 @@ class CommentService:
             existing = await self.posts.find_comment_by_client_id(self.viewer.id, data.client_id)
             if existing is not None:
                 return await self._replayed(existing, post_author_id), False
+        await content_limits.check("comment", self.viewer.id)  # Phase 8
 
         locked = await self.posts.lock_post(post_id)
         if locked is None or locked.is_deleted:  # deleted while we waited for the lock

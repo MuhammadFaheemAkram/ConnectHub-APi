@@ -12,7 +12,7 @@ you can find exactly that request in the logs.
 If the client sends its own X-Request-ID, we keep it (letters, digits,
 - _ . only; max 64), so the same id appears on both sides.
 
-(Momentum also counted Prometheus metrics here; ConnectHub adds them in Phase 8.)
+Phase 8: the same measurement also feeds the Prometheus metrics (app/core/metrics.py).
 
 Android analogy: an OkHttp Interceptor, but on the server side.
 """
@@ -25,6 +25,7 @@ import uuid
 from fastapi import Request, Response
 
 from app.core.logging import request_id_var
+from app.core.metrics import HTTP_LATENCY, HTTP_REQUESTS, route_label
 
 REQUEST_ID_HEADER = "X-Request-ID"
 VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -58,7 +59,14 @@ async def request_context_middleware(request: Request, call_next) -> Response:
 
 
 def log_request(request: Request, status_code: int, started: float) -> None:
-    duration_ms = round((time.perf_counter() - started) * 1000, 1)
+    """One log line AND the metrics (Phase 8), from the same measurement."""
+    seconds = time.perf_counter() - started
+    duration_ms = round(seconds * 1000, 1)
+    # The route TEMPLATE as label, never the real path (app/core/metrics.py).
+    # Known only after routing, which is why this runs after call_next.
+    route = route_label(request.scope)
+    HTTP_REQUESTS.labels(request.method, route, str(status_code)).inc()
+    HTTP_LATENCY.labels(request.method, route).observe(seconds)
     # The path only, never the query string: it can contain search text or
     # other personal data. (And never headers: Authorization holds the token.)
     path = request.url.path

@@ -29,14 +29,17 @@ so the tests can point it at the test database.
 
 import asyncio
 import logging
+import time
 import uuid
 
 import socketio
 from pydantic import ValidationError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.core.exceptions import AppError
+from app.core.exceptions import AppError, RateLimitedError
+from app.core.metrics import CHAT_MESSAGES, SOCKET_CONNECTS, SOCKET_EVENT_LATENCY, SOCKET_EVENTS
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models import User
 from app.realtime import presence
@@ -66,7 +69,7 @@ sio = socketio.AsyncServer(
     logger=False,
     engineio_logger=False,
 )
-register_server(sio.emit)
+register_server(sio.emit, sio.disconnect)
 
 # This process's sockets: sid -> user id (for the presence heartbeat).
 local_sockets: dict[str, uuid.UUID] = {}
@@ -81,20 +84,24 @@ async def connect(sid, environ, auth):
     if isinstance(auth, dict):
         token = auth.get("token")
     if not token:
+        SOCKET_CONNECTS.labels("refused").inc()
         raise socketio.exceptions.ConnectionRefusedError({"code": "UNAUTHORIZED", "detail": "Send auth: {token}."})
     try:
         user_id = decode_access_token(token)
     except InvalidTokenError:
+        SOCKET_CONNECTS.labels("refused").inc()
         raise socketio.exceptions.ConnectionRefusedError({"code": "UNAUTHORIZED", "detail": "Invalid or expired token."})
     async with sessions() as db:
         user = await db.get(User, user_id)
     if user is None or not user.is_active:
+        SOCKET_CONNECTS.labels("refused").inc()
         raise socketio.exceptions.ConnectionRefusedError({"code": "UNAUTHORIZED", "detail": "Unknown or disabled account."})
 
     await sio.save_session(sid, {"user_id": str(user_id)})
     await sio.enter_room(sid, user_room(user_id))
     local_sockets[sid] = user_id
     await presence.add(user_id, sid)
+    SOCKET_CONNECTS.labels("accepted").inc()
     logger.info("Socket connected: user %s (%s)", user_id, sid)
 
 
@@ -104,6 +111,13 @@ async def disconnect(sid, reason=None):
     if user_id is not None:
         await presence.remove(user_id, sid)
     logger.info("Socket disconnected: %s (%s)", sid, reason)
+
+
+async def forget_local_sockets() -> None:
+    """At shutdown: this process's sockets are no longer anyone's presence (Phase 8)."""
+    for sid, user_id in list(local_sockets.items()):
+        await presence.remove(user_id, sid)
+        local_sockets.pop(sid, None)
 
 
 async def presence_heartbeat() -> None:
@@ -130,22 +144,42 @@ class _Refused(Exception):
         self.detail = detail
 
 
-def _error(code: str, detail: str) -> dict:
+def _error(code: str, detail: str, **extra) -> dict:
     """The same {code, detail} as REST errors, inside the ack."""
-    return {"ok": False, "error": {"code": code, "detail": detail}}
+    return {"ok": False, "error": {"code": code, "detail": detail, **extra}}
 
 
-async def _handle(sid, work):
-    """Run an event's work; turn our errors into an ack the app can read (never a crash)."""
+async def _handle(sid, event: str, work):
+    """
+    Run an event's work; turn our errors into an ack the app can read (never
+    a crash). Phase 8: every event is counted and timed (app/core/metrics.py).
+    """
+    started = time.perf_counter()
     try:
-        return await work()
+        answer = await work()
     except ValidationError as error:
         first = error.errors()[0]
-        return _error("VALIDATION_ERROR", f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}")
+        answer = _error("VALIDATION_ERROR", f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}")
+    except RateLimitedError as error:
+        # Phase 8: the socket's Retry-After (REST sends it as a header).
+        answer = _error(error.code, error.message, retryAfter=int(error.headers["Retry-After"]))
     except AppError as error:
-        return _error(error.code, error.message)
+        answer = _error(error.code, error.message)
     except _Refused as error:
-        return _error(error.code, error.detail)
+        answer = _error(error.code, error.detail)
+    except PoolTimeoutError:
+        # Phase 8 (found by the mixed load test): every database connection was
+        # busy. REST answers 503 SERVER_BUSY; the socket must answer too, or the
+        # event task dies and the phone waits for an ack that never comes.
+        logger.warning("No free database connection within the pool timeout (socket %s)", event)
+        answer = _error("SERVER_BUSY", "The server is busy. Please try again in a moment.", retryAfter=2)
+    except Exception:  # noqa: BLE001 - a bug: log it, still answer (the app shows "not sent, retry")
+        logger.exception("Socket event %s failed", event)
+        answer = _error("SERVER_ERROR", "Something went wrong. Please try again.")
+    result = "ok" if answer.get("ok") else answer["error"]["code"]
+    SOCKET_EVENTS.labels(event, result).inc()
+    SOCKET_EVENT_LATENCY.labels(event).observe(time.perf_counter() - started)
+    return answer
 
 
 # ------------------------------------------------------------------ events
@@ -160,11 +194,13 @@ async def on_send(sid, data):
         async with sessions() as db:
             user = await _user_of(sid, db)
             sent = await ChatService(db, user).send(request.conversation_id, request.client_message_id, request.text)
+            if sent.created:
+                CHAT_MESSAGES.labels("socket").inc()
             answer = {"ok": True, "message": message_response(sent.message, user.id).model_dump(mode="json", by_alias=True)}
         await deliver(sent, sender_sid=sid)
         return answer
 
-    return await _handle(sid, work)
+    return await _handle(sid, "message:send", work)
 
 
 @sio.on("message:delivered")
@@ -182,7 +218,7 @@ async def on_delivered(sid, data):
             await announce_receipt(request.conversation_id, user_id, delivered, read, other_id, sender_sid=sid)
         return {"ok": True}
 
-    return await _handle(sid, work)
+    return await _handle(sid, "message:delivered", work)
 
 
 @sio.on("read")
@@ -198,7 +234,7 @@ async def on_read(sid, data):
             await announce_receipt(request.conversation_id, user_id, delivered, read, other_id, sender_sid=sid)
         return {"ok": True}
 
-    return await _handle(sid, work)
+    return await _handle(sid, "read", work)
 
 
 @sio.on("typing")
@@ -219,4 +255,4 @@ async def on_typing(sid, data):
         await emit_to_user(other_id, "typing", payload)
         return {"ok": True}
 
-    return await _handle(sid, work)
+    return await _handle(sid, "typing", work)

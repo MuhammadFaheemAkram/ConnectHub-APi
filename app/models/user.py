@@ -29,15 +29,28 @@ posts_count (Phase 3) works the same way with `posts` (live ones only).
 
 import uuid
 from datetime import datetime
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, Computed, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import Boolean, CheckConstraint, Computed, DateTime, Enum, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from app.models.user_settings import UserSettings
+
+
+class DisabledReason(StrEnum):
+    """
+    Phase 8: WHY disabled_at is set. Every query already hides disabled
+    accounts (feeds, search, profiles, notifications, chat), so one column
+    makes a person disappear everywhere at once; the reason only changes
+    what happens next.
+    """
+
+    SUSPENDED = "SUSPENDED"  # a moderator did it; an admin can reinstate the account
+    DELETING = "DELETING"  # the person asked to delete it; the delete_account job is removing everything
 
 
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -98,6 +111,10 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # A disabled account can't use the API (403), but its data is kept.
     # (Phase 8: moderation and account deletion build on this.)
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    disabled_reason: Mapped[DisabledReason | None] = mapped_column(Enum(DisabledReason, name="disabled_reason"))
+
+    # Phase 8: may use /admin (the moderation queue). Set with scripts/make_admin.py.
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     # One-to-one. lazy="raise": async code must load it on purpose
     # (selectinload / a separate query), never by accident.
