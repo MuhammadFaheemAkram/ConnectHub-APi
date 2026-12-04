@@ -89,6 +89,11 @@ Later runs could not be trusted. The Mac's load average reached **47–72 on 11 
 3. **Deploying all replicas at once is an outage.** `docker compose up -d api` recreated both replicas together, and nginx logged "api could not be resolved". Restart replicas one at a time, as `--restart-at` does.
 4. **Redis timeouts under CPU starvation trigger the fail-open paths.** "Content limit not checked: allowing post" and "Presence lookup failed, treating as offline" (which means a push instead of a socket delivery). Both did what they were designed to do.
 
+### Found later (by RoamReady's Phase 8, which uses the same nginx setup)
+
+5. **Any client could pick its own IP.** nginx APPENDED to the client's `X-Forwarded-For` (`$proxy_add_x_forwarded_for`), and Uvicorn (`--forwarded-allow-ips '*'`) takes the FIRST entry, so `X-Forwarded-For: 1.2.3.4` became the client's IP and every request got a fresh per-IP login limit. Fixed in `deploy/nginx.conf`: `proxy_set_header X-Forwarded-For $remote_addr;` (overwrite). Checked on the Compose stack: 25 failed logins, each with a different spoofed header and a different email, answered 20 × 401 then 429 from #21 on; the old header shape (`10.88.N.1, <nginx>`), sent straight to a replica, got 25 × 401 and no 429.
+6. **A rolling restart can leave nginx no live upstream.** A replica that refuses a connection is skipped for `fail_timeout`, 10 s by default; RoamReady's restarted replica was healthy after ~6 s but still skipped, and restarting the second one gave 753 × 502 "no live upstreams". Fixed: `max_fails=1 fail_timeout=3s` on the upstream server (not re-measured here).
+
 ## Backend Concepts Demonstrated
 
 1. **Trust and safety basics:** reports with deduplication, a moderation queue, target-level decisions, suspension vs deletion, reinstatement.

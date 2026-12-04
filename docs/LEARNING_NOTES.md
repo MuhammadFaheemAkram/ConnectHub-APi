@@ -484,3 +484,8 @@ With `pool_size=10, max_overflow=10`, connections 11 to 20 are opened for one re
 2. Find WHICH resource saturated (CPU per container, pool waits, `pg_stat_statements`, py-spy).
 3. Make sure it isn't the load generator or the host (here: a Mac at load average 70 starved the whole VM).
 4. Drain background work (the job queue) between runs, or runs overlap.
+
+### 64. Two nginx defaults that bite behind a proxy
+
+- **X-Forwarded-For is written by the CLIENT first.** Uvicorn with `--forwarded-allow-ips '*'` takes the first entry, so nginx must OVERWRITE the header (`$remote_addr`), not append to it (`$proxy_add_x_forwarded_for`). Appending let every request claim a new IP and skip the per-IP login limit (found by RoamReady, verified here: 25 spoofed logins now get a 429 from #21). With a CDN in front, use `set_real_ip_from` + `real_ip_header` for the CDN's ranges instead.
+- **`fail_timeout` (default 10 s)** is how long nginx skips a replica after one failed connection, even if it's healthy again. A rolling restart that moves on to the next replica sooner leaves nginx with none (RoamReady: 753 × 502). Keep it short (3 s here) and still restart one replica at a time.
