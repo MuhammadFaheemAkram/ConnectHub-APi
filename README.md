@@ -85,7 +85,8 @@ connecthub-api/
 │   └── make_admin.py           ← grant / revoke moderator rights (Phase 8)
 ├── tests/                      ← 287 tests (chat ones use real Socket.IO clients)
 ├── Dockerfile, docker-compose.yml, deploy/   ← the production-like stack (Phase 8)
-└── docs/                       ← ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
+├── deploy/ec2/                  ← AWS EC2: setup_server.sh, deploy.sh, run.sh, systemd units (API + worker), Nginx files, secrets template
+└── docs/                       ← ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES, DEPLOY_EC2
 ```
 
 ## Setup
@@ -157,6 +158,16 @@ alembic revision --autogenerate -m "..."     # a new migration after changing mo
 alembic upgrade head                         # apply migrations
 alembic downgrade -1                         # undo the last one
 ```
+
+## Deployment (AWS EC2)
+
+Runs on the same EC2 instance as SpendWise and the other APIs: one Nginx site with HTTPS, one path per API. This API lives at **`https://<domain>/connecthub/`** (chat: Socket.IO path `/connecthub/socket.io/`), as the `connecthub-api` systemd service on `127.0.0.1:8006`, with the arq worker as `connecthub-worker`, the server's own Redis and an S3 bucket for photos. One-time setup is `deploy/ec2/setup_server.sh`; after that every deploy is one command from your Mac:
+
+```bash
+ssh spendwise-ec2 'sudo bash /opt/connecthub/connecthub-api/deploy/ec2/deploy.sh'
+```
+
+Steps, the S3 bucket, the Neon URL change for asyncpg, and what the apps change for chat: **[docs/DEPLOY_EC2.md](docs/DEPLOY_EC2.md)**.
 
 ## How a Request Flows
 

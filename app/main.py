@@ -77,4 +77,20 @@ api.include_router(api_router, prefix=settings.api_v1_prefix)
 # Phase 7: what Uvicorn runs. /socket.io/... goes to the Socket.IO server
 # (chat in real time, app/realtime/server.py); everything else to FastAPI,
 # including its startup/shutdown (the lifespan above). One process, one port.
-app = socketio.ASGIApp(sio, other_asgi_app=api, socketio_path="socket.io")
+socket_app = socketio.ASGIApp(sio, other_asgi_app=api, socketio_path="socket.io")
+
+
+async def app(scope, receive, send):
+    """
+    Behind a path prefix (EC2: https://<domain>/connecthub/, uvicorn
+    --root-path /connecthub), Uvicorn puts the prefix in scope["path"]:
+    "/connecthub/socket.io/...". Socket.IO only answers "/socket.io/...", so
+    take the prefix off for its requests. FastAPI handles the prefix itself.
+    Without a prefix (local, Docker) nothing changes.
+    """
+    root_path = scope.get("root_path", "").rstrip("/")
+    if root_path and scope["type"] in ("http", "websocket"):
+        path = scope["path"]
+        if path == root_path + "/socket.io" or path.startswith(root_path + "/socket.io/"):
+            scope = {**scope, "path": path[len(root_path):]}
+    await socket_app(scope, receive, send)

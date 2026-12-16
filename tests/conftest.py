@@ -449,6 +449,18 @@ async def socket_server(monkeypatch):
     loop) so real Socket.IO clients can connect. It serves the same `app`
     (Socket.IO + FastAPI) against the TEST database. Yields its base URL.
     """
+    async for url in _real_server(monkeypatch):
+        yield url
+
+
+@pytest.fixture
+async def socket_server_behind_prefix(monkeypatch):
+    """The same server started like on EC2: uvicorn --root-path /connecthub."""
+    async for url in _real_server(monkeypatch, root_path="/connecthub"):
+        yield url
+
+
+async def _real_server(monkeypatch, root_path: str = ""):
     import uvicorn
 
     import app.realtime.server as realtime_server
@@ -456,7 +468,9 @@ async def socket_server(monkeypatch):
     monkeypatch.setattr(realtime_server, "sessions", TestSessionLocal)
     api.dependency_overrides[get_db] = override_get_db
     # lifespan off: the real lifespan would dispose the app's engine at the end.
-    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="off")
+    config = uvicorn.Config(
+        app, host="127.0.0.1", port=0, log_level="warning", lifespan="off", root_path=root_path
+    )
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     while not server.started:

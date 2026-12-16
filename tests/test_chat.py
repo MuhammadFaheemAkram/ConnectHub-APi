@@ -178,6 +178,31 @@ async def test_a_socket_needs_a_valid_token(socket_server, sara):
     await ok.close()
 
 
+async def test_sockets_work_behind_a_path_prefix(socket_server_behind_prefix, sara, omar):
+    """
+    EC2: phones connect to https://<domain>/connecthub/socket.io/; Nginx strips
+    /connecthub and Uvicorn (--root-path /connecthub) adds it back to the path.
+    This server gets the request the way Nginx forwards it.
+    """
+    import socketio
+
+    chat = await open_chat(sara, omar)
+    sara_phone = socketio.AsyncClient(reconnection=False)
+    await sara_phone.connect(
+        socket_server_behind_prefix,
+        auth={"token": sara.token},
+        transports=["websocket"],
+        wait_timeout=5,
+    )
+    try:
+        ack = await sara_phone.call(
+            "message:send", {"conversationId": chat, "clientMessageId": str(uuid.uuid4()), "text": "Hi!"}, timeout=5
+        )
+        assert ack["ok"] is True
+    finally:
+        await sara_phone.disconnect()
+
+
 async def test_send_and_receive_over_sockets(socket_server, sara, omar):
     chat = await open_chat(sara, omar)
     sara_phone = await ChatClient(socket_server, sara.token).connect()

@@ -1,0 +1,50 @@
+# ---------------------------------------------------------------------------
+# systemd unit: ConnectHub background jobs (arq): image processing, feed fan-out, pushes, clean-up
+# Installed to /etc/systemd/system/ by deploy/ec2/setup_server.sh.
+#
+# The arq worker: the same code and settings as the API, its own process.
+# It needs Redis (the queue). It turns uploads into public JPEG sizes
+# (Pillow), fans posts out to feeds, sends pushes and cleans up.
+# SIGTERM: no new jobs, running ones get WORKER_SHUTDOWN_WAIT_SECONDS (25)
+# to finish, so systemd waits 40 s before it kills anything.
+#
+#   sudo systemctl status connecthub-worker      is it running?
+#   sudo systemctl restart connecthub-worker     restart (deploy.sh does this)
+#   sudo journalctl -u connecthub-worker -f      follow the logs
+# ---------------------------------------------------------------------------
+
+[Unit]
+Description=ConnectHub background jobs (arq): image processing, feed fan-out, pushes, clean-up
+# Start only once the network is up (the API connects to Neon) and Redis.
+After=network-online.target redis-server.service
+Wants=network-online.target redis-server.service
+
+[Service]
+# Least privilege: a dedicated user with no login and no sudo, never root.
+User=connecthub
+Group=connecthub
+WorkingDirectory=/opt/connecthub/connecthub-api
+
+# SECRETS and app settings live outside the code, in a file only root and
+# the connecthub group can read. See connecthub.env.example.
+EnvironmentFile=/etc/connecthub/connecthub.env
+
+# PATH: so the commands come from the project's virtual environment.
+Environment=PATH=/opt/connecthub/connecthub-api/.venv/bin:/usr/local/bin:/usr/bin:/bin
+
+ExecStart=/opt/connecthub/connecthub-api/.venv/bin/arq app.jobs.worker.WorkerSettings
+
+# Crashed? Start again after 3 s. (A clean `systemctl stop` is not a crash.)
+Restart=always
+RestartSec=3
+TimeoutStopSec=40
+
+# Hardening: even if someone found a bug that lets them run code inside the
+# app, they couldn't gain privileges, write to the system or read /home.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
