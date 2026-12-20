@@ -94,3 +94,9 @@ async def app(scope, receive, send):
         if path == root_path + "/socket.io" or path.startswith(root_path + "/socket.io/"):
             scope = {**scope, "path": path[len(root_path):]}
     await socket_app(scope, receive, send)
+
+# EC2, behind https://<domain>/<app>/: Swagger's Authorize posts to the login
+# URL under that prefix, not the site's root (app/core/openapi_paths.py).
+from app.core.openapi_paths import serve_openapi_with_prefix  # noqa: E402
+
+serve_openapi_with_prefix(api)
